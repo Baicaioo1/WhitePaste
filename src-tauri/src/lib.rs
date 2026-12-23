@@ -189,7 +189,7 @@ pub fn run() {
             // Start native background clipboard watcher and retain its shutdown handle for app lifetime.
             let app_handle = app.handle().clone();
             let shutdown = start_clipboard_watcher(
-                db_arc,
+                db_arc.clone(),
                 paths.blobs_dir,
                 settings_arc,
                 guard,
@@ -200,6 +200,21 @@ pub fn run() {
             if let Ok(mut slot) = shutdown_slot.lock() {
                 *slot = shutdown;
             }
+
+            // Check TCC permissions after event loop setup so macOS doesn't return stale pre-init values.
+            let perm_app = app.handle().clone();
+            let perm_db = db_arc;
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                let status = platform::query_permissions(&perm_db);
+                if status.should_auto_guide {
+                    if let Some(win) = perm_app.get_webview_window("main") {
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                    let _ = perm_app.emit("app:permission-guide", &status);
+                }
+            });
 
             Ok(())
         })
@@ -231,6 +246,9 @@ pub fn run() {
             commands::request_accessibility,
             commands::open_accessibility_settings,
             commands::reset_accessibility_tcc,
+            commands::dismiss_permission_guide,
+            commands::relaunch_app,
+            commands::install_update_and_relaunch,
             commands::check_for_updates,
             commands::download_update,
             commands::cancel_update_download,

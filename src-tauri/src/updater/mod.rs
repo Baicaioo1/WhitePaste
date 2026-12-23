@@ -1,3 +1,5 @@
+pub mod apply;
+
 use crate::models::{UpdateInfo, UpdateProgressPayload};
 use futures_util::StreamExt;
 use regex::Regex;
@@ -10,6 +12,16 @@ use tokio::io::AsyncWriteExt;
 
 pub const GITHUB_REPO: &str = "Baicaioo1/WhitePaste";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MatchedAssets {
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size: Option<u64>,
+    pub portable_asset_name: Option<String>,
+    pub portable_asset_url: Option<String>,
+    pub sha256_url: Option<String>,
+}
 
 pub fn parse_version(tag: &str) -> Vec<u32> {
     let cleaned = tag.trim().trim_start_matches(['v', 'V']);
@@ -46,9 +58,10 @@ pub fn extract_clean_release_notes(raw_body: &str) -> String {
     if raw_body.trim().is_empty() {
         return String::new();
     }
-    let marker_re =
-        Regex::new(r"(?s)<!--\s*WHITEPASTE_CHANGELOG_START\s*-->(.*?)<!--\s*WHITEPASTE_CHANGELOG_END\s*-->")
-            .unwrap();
+    let marker_re = Regex::new(
+        r"(?s)<!--\s*WHITEPASTE_CHANGELOG_START\s*-->(.*?)<!--\s*WHITEPASTE_CHANGELOG_END\s*-->",
+    )
+    .unwrap();
     let mut text = if let Some(caps) = marker_re.captures(raw_body) {
         caps.get(1).map(|m| m.as_str()).unwrap_or("").to_string()
     } else {
@@ -65,7 +78,8 @@ pub fn extract_clean_release_notes(raw_body: &str) -> String {
 
 pub fn parse_html_release_fallback(html: &str, resolved_tag: &str) -> UpdateInfo {
     let ver = resolved_tag.trim().trim_start_matches(['v', 'V']).to_string();
-    let md_re = Regex::new(r#"(?is)<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>"#).unwrap();
+    let md_re =
+        Regex::new(r#"(?is)<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>"#).unwrap();
     let raw_notes = md_re
         .captures(html)
         .and_then(|c| c.get(1))
@@ -75,6 +89,7 @@ pub fn parse_html_release_fallback(html: &str, resolved_tag: &str) -> UpdateInfo
     let cleaned = extract_clean_release_notes(&tag_re.replace_all(raw_notes, " "));
 
     let (asset_name, asset_url) = default_asset_for_version(&ver);
+    let (portable_asset_name, portable_asset_url) = default_portable_for_version(&ver);
     let sha_url = Some(format!(
         "https://github.com/{GITHUB_REPO}/releases/download/v{ver}/SHA256SUMS.txt"
     ));
@@ -92,6 +107,8 @@ pub fn parse_html_release_fallback(html: &str, resolved_tag: &str) -> UpdateInfo
         asset_name: Some(asset_name),
         asset_url: Some(asset_url),
         asset_size: None,
+        portable_asset_name,
+        portable_asset_url,
         sha256_url: sha_url,
         source: "web_fallback".to_string(),
     }
@@ -108,9 +125,22 @@ fn default_asset_for_version(ver: &str) -> (String, String) {
     (name, url)
 }
 
-fn pick_matching_asset(assets: &[Value]) -> (Option<String>, Option<String>, Option<u64>, Option<String>) {
-    let mut sha_url = None;
-    let mut best: Option<(String, String, Option<u64>)> = None;
+fn default_portable_for_version(ver: &str) -> (Option<String>, Option<String>) {
+    #[cfg(target_os = "windows")]
+    {
+        let name = format!("WhitePaste-v{ver}-win64-portable.zip");
+        let url = format!("https://github.com/{GITHUB_REPO}/releases/download/v{ver}/{name}");
+        (Some(name), Some(url))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = ver;
+        (None, None)
+    }
+}
+
+pub fn pick_matching_asset_for_os(assets: &[Value], os: &str) -> MatchedAssets {
+    let mut out = MatchedAssets::default();
 
     for asset in assets {
         let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -120,27 +150,62 @@ fn pick_matching_asset(assets: &[Value]) -> (Option<String>, Option<String>, Opt
             .unwrap_or("");
         let size = asset.get("size").and_then(|v| v.as_u64());
         if name.eq_ignore_ascii_case("SHA256SUMS.txt") {
-            sha_url = Some(dl.to_string());
+            out.sha256_url = Some(dl.to_string());
             continue;
         }
 
         let lower = name.to_lowercase();
-        #[cfg(target_os = "macos")]
-        let matches = lower.ends_with(".dmg") && !lower.ends_with(".sha256");
-        #[cfg(target_os = "windows")]
-        let matches = (lower.ends_with("-setup.exe") || lower.ends_with(".exe")) && !lower.ends_with(".sha256");
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let matches = lower.ends_with(".appimage");
+        if lower.ends_with(".sha256") {
+            continue;
+        }
 
-        if matches && best.is_none() {
-            best = Some((name.to_string(), dl.to_string(), size));
+        match os {
+            "macos" => {
+                let is_zip = lower.contains("macos") && lower.ends_with(".zip");
+                let is_dmg = lower.ends_with(".dmg");
+                if is_zip {
+                    out.portable_asset_name = Some(name.to_string());
+                    out.portable_asset_url = Some(dl.to_string());
+                }
+                if (is_zip || is_dmg) && out.asset_name.is_none() {
+                    // Prefer .dmg only when no macOS .zip is listed yet; if .zip appears later, keep .dmg or swap below.
+                    out.asset_name = Some(name.to_string());
+                    out.asset_url = Some(dl.to_string());
+                    out.asset_size = size;
+                } else if is_zip {
+                    out.asset_name = Some(name.to_string());
+                    out.asset_url = Some(dl.to_string());
+                    out.asset_size = size;
+                }
+            }
+            "windows" => {
+                if lower.contains("portable") && lower.ends_with(".zip") {
+                    out.portable_asset_name = Some(name.to_string());
+                    out.portable_asset_url = Some(dl.to_string());
+                    continue;
+                }
+                let is_setup = lower.ends_with("-setup.exe") || lower.ends_with("setup.exe");
+                if is_setup {
+                    out.asset_name = Some(name.to_string());
+                    out.asset_url = Some(dl.to_string());
+                    out.asset_size = size;
+                } else if lower.ends_with(".exe") && out.asset_name.is_none() {
+                    out.asset_name = Some(name.to_string());
+                    out.asset_url = Some(dl.to_string());
+                    out.asset_size = size;
+                }
+            }
+            _ => {
+                if lower.ends_with(".appimage") && out.asset_name.is_none() {
+                    out.asset_name = Some(name.to_string());
+                    out.asset_url = Some(dl.to_string());
+                    out.asset_size = size;
+                }
+            }
         }
     }
 
-    match best {
-        Some((n, u, s)) => (Some(n), Some(u), s, sha_url),
-        None => (None, None, None, sha_url),
-    }
+    out
 }
 
 pub async fn check_for_updates() -> Result<UpdateInfo, String> {
@@ -168,23 +233,27 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
                         .get("html_url")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string())
-                        .unwrap_or_else(|| format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}"));
+                        .unwrap_or_else(|| {
+                            format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}")
+                        });
                     let assets = json
                         .get("assets")
                         .and_then(|v| v.as_array())
                         .cloned()
                         .unwrap_or_default();
-                    let (asset_name, asset_url, asset_size, sha256_url) = pick_matching_asset(&assets);
+                    let matched = pick_matching_asset_for_os(&assets, std::env::consts::OS);
                     return Ok(UpdateInfo {
                         current_version: CURRENT_VERSION.to_string(),
                         latest_version: ver.clone(),
                         has_update: is_newer_version(&ver, CURRENT_VERSION),
                         release_url,
                         notes,
-                        asset_name,
-                        asset_url,
-                        asset_size,
-                        sha256_url,
+                        asset_name: matched.asset_name,
+                        asset_url: matched.asset_url,
+                        asset_size: matched.asset_size,
+                        portable_asset_name: matched.portable_asset_name,
+                        portable_asset_url: matched.portable_asset_url,
+                        sha256_url: matched.sha256_url,
                         source: "github_api".to_string(),
                     });
                 }
@@ -194,13 +263,13 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
 
     // Fallback: GitHub web redirect (immune to REST API anonymous rate limits)
     let web_url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
-    let resp = client.get(&web_url).send().await.map_err(|e| format!("检查更新失败: {e}"))?;
+    let resp = client
+        .get(&web_url)
+        .send()
+        .await
+        .map_err(|e| format!("检查更新失败: {e}"))?;
     let final_url = resp.url().to_string();
-    let tag = final_url
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .to_string();
+    let tag = final_url.rsplit('/').next().unwrap_or("").to_string();
     if tag.is_empty() || tag == "releases" || tag == "latest" {
         return Ok(UpdateInfo {
             current_version: CURRENT_VERSION.to_string(),
@@ -211,6 +280,8 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
             asset_name: None,
             asset_url: None,
             asset_size: None,
+            portable_asset_name: None,
+            portable_asset_url: None,
             sha256_url: None,
             source: "no_release".to_string(),
         });
@@ -219,18 +290,46 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
     Ok(parse_html_release_fallback(&html, &tag))
 }
 
-pub async fn download_update_asset(
+pub fn parse_sha256_manifest(sums_txt: &str, target_name: &str) -> Option<String> {
+    let want = Path::new(target_name)
+        .file_name()?
+        .to_string_lossy()
+        .to_lowercase();
+    for raw_line in sums_txt.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let sum = fields.next()?;
+        let name = fields.next()?.trim_start_matches('*');
+        if sum.len() != 64 || !sum.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let entry_base = Path::new(name)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if entry_base == want {
+            return Some(sum.to_lowercase());
+        }
+    }
+    None
+}
+
+pub async fn download_to_path_verified(
     asset_url: &str,
     asset_name: &str,
+    dest: &Path,
     sha256_url: Option<&str>,
     cancel_flag: Arc<AtomicBool>,
-    on_progress: impl Fn(UpdateProgressPayload) + Send + 'static,
+    on_progress: &(dyn Fn(UpdateProgressPayload) + Send + Sync),
 ) -> Result<PathBuf, String> {
-    let dl_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
-    let safe_name = Path::new(asset_name)
-        .file_name()
-        .ok_or_else(|| "invalid asset name".to_string())?;
-    let dest = dl_dir.join(safe_name);
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let part = dest.with_extension("wppart");
 
     let client = reqwest::Client::builder()
@@ -238,12 +337,18 @@ pub async fn download_update_asset(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let resp = client.get(asset_url).send().await.map_err(|e| e.to_string())?;
+    let resp = client
+        .get(asset_url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("下载失败 (HTTP {})", resp.status()));
     }
     let total = resp.content_length().unwrap_or(0);
-    let mut file = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
+    let mut file = tokio::fs::File::create(&part)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut stream = resp.bytes_stream();
     let mut downloaded = 0u64;
     let mut hasher = Sha256::new();
@@ -258,7 +363,7 @@ pub async fn download_update_asset(
         file.write_all(&bytes).await.map_err(|e| e.to_string())?;
         downloaded += bytes.len() as u64;
         let percent = if total > 0 {
-            ((downloaded as f64 / total as f64) * 100.0).min(100.0)
+            ((downloaded as f64 / total as f64) * 84.0).min(84.0)
         } else {
             0.0
         };
@@ -267,7 +372,7 @@ pub async fn download_update_asset(
             downloaded_bytes: downloaded,
             total_bytes: total,
             percent,
-            message: None,
+            message: Some("正在下载更新包...".to_string()),
             saved_path: None,
         });
     }
@@ -280,16 +385,14 @@ pub async fn download_update_asset(
             stage: "verifying".to_string(),
             downloaded_bytes: downloaded,
             total_bytes: total,
-            percent: 100.0,
+            percent: 86.0,
             message: Some("正在校验 SHA-256...".to_string()),
             saved_path: None,
         });
         if let Ok(resp) = client.get(sums_url).send().await {
             if let Ok(sums_txt) = resp.text().await {
-                let target_name = safe_name.to_string_lossy();
-                if let Some(line) = sums_txt.lines().find(|l| l.contains(target_name.as_ref())) {
-                    let expected = line.split_whitespace().next().unwrap_or("").to_lowercase();
-                    if !expected.is_empty() && expected != actual_hex {
+                if let Some(expected) = parse_sha256_manifest(&sums_txt, asset_name) {
+                    if expected != actual_hex {
                         let _ = tokio::fs::remove_file(&part).await;
                         return Err("SHA-256 校验不匹配，已删除下载文件。".to_string());
                     }
@@ -298,16 +401,42 @@ pub async fn download_update_asset(
         }
     }
 
-    tokio::fs::rename(&part, &dest).await.map_err(|e| e.to_string())?;
+    tokio::fs::rename(&part, dest)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(dest.to_path_buf())
+}
+
+pub async fn download_update_asset(
+    asset_url: &str,
+    asset_name: &str,
+    sha256_url: Option<&str>,
+    cancel_flag: Arc<AtomicBool>,
+    on_progress: impl Fn(UpdateProgressPayload) + Send + Sync + 'static,
+) -> Result<PathBuf, String> {
+    let dl_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+    let safe_name = Path::new(asset_name)
+        .file_name()
+        .ok_or_else(|| "invalid asset name".to_string())?;
+    let dest = dl_dir.join(safe_name);
+    let path = download_to_path_verified(
+        asset_url,
+        asset_name,
+        &dest,
+        sha256_url,
+        cancel_flag,
+        &on_progress,
+    )
+    .await?;
     on_progress(UpdateProgressPayload {
         stage: "done".to_string(),
-        downloaded_bytes: downloaded,
-        total_bytes: downloaded,
+        downloaded_bytes: 0,
+        total_bytes: 0,
         percent: 100.0,
         message: Some("下载并校验完成".to_string()),
-        saved_path: Some(dest.to_string_lossy().to_string()),
+        saved_path: Some(path.to_string_lossy().to_string()),
     });
-    Ok(dest)
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -332,5 +461,50 @@ mod tests {
         assert!(info.has_update);
         assert_eq!(info.latest_version, "9.9.9");
         assert!(info.notes.contains("修复若干问题"));
+    }
+
+    #[test]
+    fn matches_windows_setup_and_portable_zip_assets() {
+        let assets = vec![
+            serde_json::json!({
+                "name": "WhitePaste-v1.1.0-win64-setup.exe",
+                "browser_download_url": "https://example.com/setup.exe",
+                "size": 1000
+            }),
+            serde_json::json!({
+                "name": "WhitePaste-v1.1.0-win64-portable.zip",
+                "browser_download_url": "https://example.com/portable.zip",
+                "size": 900
+            }),
+            serde_json::json!({
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://example.com/SHA256SUMS.txt",
+                "size": 200
+            }),
+        ];
+        let matched = pick_matching_asset_for_os(&assets, "windows");
+        assert_eq!(
+            matched.asset_name.as_deref(),
+            Some("WhitePaste-v1.1.0-win64-setup.exe")
+        );
+        assert_eq!(
+            matched.portable_asset_name.as_deref(),
+            Some("WhitePaste-v1.1.0-win64-portable.zip")
+        );
+        assert_eq!(
+            matched.sha256_url.as_deref(),
+            Some("https://example.com/SHA256SUMS.txt")
+        );
+    }
+
+    #[test]
+    fn parses_sha256_manifest_entries() {
+        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let manifest = format!("# comment\n{hex} *WhitePaste-v1.0.0-macos.dmg\n");
+        assert_eq!(
+            parse_sha256_manifest(&manifest, "WhitePaste-v1.0.0-macos.dmg").as_deref(),
+            Some(hex)
+        );
+        assert_eq!(parse_sha256_manifest(&manifest, "other.dmg"), None);
     }
 }

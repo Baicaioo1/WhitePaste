@@ -105,8 +105,12 @@ export interface PermissionStatus {
   platform: string;
   accessibilityGranted: boolean;
   staleAfterUpgrade: boolean;
+  everGranted: boolean;
+  postUpdatePending: boolean;
+  shouldAutoGuide: boolean;
   bundleId: string;
   needsPrompt: boolean;
+  resetError: string | null;
 }
 
 export interface StorageStats {
@@ -128,8 +132,16 @@ export interface UpdateInfo {
   assetName: string | null;
   assetUrl: string | null;
   assetSize: number | null;
+  portableAssetName: string | null;
+  portableAssetUrl: string | null;
   sha256Url: string | null;
   source: string;
+}
+
+export interface UpdateInstallResult {
+  relaunching: boolean;
+  fallbackManualPath: string | null;
+  message: string;
 }
 
 export interface UpdateProgressPayload {

@@ -12,6 +12,7 @@ import { QuickLookModal } from "./components/QuickLookModal";
 import { MultiSelectBar } from "./components/MultiSelectBar";
 import { SettingsModal } from "./components/SettingsModal";
 import { UpdateModal } from "./components/UpdateModal";
+import { PermissionGuideModal } from "./components/PermissionGuideModal";
 import { ToastHost } from "./components/ToastHost";
 
 function applyThemeAttr(theme: "system" | "dark" | "light") {
@@ -34,6 +35,8 @@ export default function App() {
     refreshClips,
     openSettings,
     setUpdateModalOpen,
+    setPermissionGuideOpen,
+    refreshPermissions,
     checkForUpdates,
   } = useAppStore();
 
@@ -42,9 +45,12 @@ export default function App() {
   useEffect(() => {
     if (!isTauri) {
       document.documentElement.classList.add("is-browser-preview");
+      if (new URLSearchParams(window.location.search).get("guide") === "perm") {
+        setPermissionGuideOpen(true);
+      }
     }
     void init();
-  }, [init]);
+  }, [init, setPermissionGuideOpen]);
 
   // Apply theme & listen to OS appearance changes
   useEffect(() => {
@@ -78,6 +84,10 @@ export default function App() {
       setUpdateModalOpen(true);
       void checkForUpdates(false);
     }).then((u) => cleanups.push(u));
+    void api.listenEvent("app:permission-guide", () => {
+      void refreshPermissions();
+      setPermissionGuideOpen(true);
+    }).then((u) => cleanups.push(u));
     void api.listenEvent<boolean>("app:monitoring-changed", (paused) => {
       const s = useAppStore.getState().settings;
       if (s) useAppStore.setState({ settings: { ...s, monitoringPaused: paused } });
@@ -99,7 +109,7 @@ export default function App() {
       window.removeEventListener("resize", onResizeOrMove);
       window.clearTimeout(saveTimer);
     };
-  }, [refreshClips, openSettings, setUpdateModalOpen, checkForUpdates]);
+  }, [refreshClips, openSettings, setUpdateModalOpen, setPermissionGuideOpen, refreshPermissions, checkForUpdates]);
 
   const t = tFor(settings?.language ?? "zh-CN");
   const isMac = isMacPlatform();
@@ -155,6 +165,7 @@ export default function App() {
       <QuickLookModal />
       <SettingsModal />
       <UpdateModal />
+      <PermissionGuideModal />
       <ToastHost />
     </div>
   );

@@ -46,6 +46,8 @@ interface AppStore {
   settingsOpen: boolean;
   settingsTab: "general" | "storage" | "privacy" | "permissions" | "updates";
   updateModalOpen: boolean;
+  permissionGuideOpen: boolean;
+  permissionResetting: boolean;
 
   settings: AppSettings | null;
   appInfo: AppInfo | null;
@@ -78,6 +80,10 @@ interface AppStore {
   openSettings: (tab?: AppStore["settingsTab"]) => void;
   closeSettings: () => void;
   setUpdateModalOpen: (open: boolean) => void;
+  setPermissionGuideOpen: (open: boolean) => void;
+  resetPermissionsWithGuide: () => Promise<void>;
+  dismissPermissionGuide: () => Promise<void>;
+  relaunchApp: () => Promise<void>;
 
   pasteSelected: (id: number, plainText?: boolean, copyOnly?: boolean) => Promise<void>;
   mergePasteSelected: (separator: string) => Promise<void>;
@@ -133,6 +139,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   settingsOpen: false,
   settingsTab: "general",
   updateModalOpen: false,
+  permissionGuideOpen: false,
+  permissionResetting: false,
 
   settings: null,
   appInfo: null,
@@ -293,6 +301,44 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ updateModalOpen: open });
   },
 
+  setPermissionGuideOpen(open) {
+    set({ permissionGuideOpen: open });
+  },
+
+  async resetPermissionsWithGuide() {
+    set({ permissionResetting: true });
+    try {
+      const next = await api.resetAccessibilityTcc();
+      set({ permissions: next, permissionResetting: false });
+      if (next.accessibilityGranted) {
+        set({ permissionGuideOpen: false });
+        const t = tFor(get().settings?.language ?? "zh-CN");
+        get().pushToast({ text: t.permStep2Active, tone: "ok" });
+      }
+    } catch (e) {
+      set({ permissionResetting: false });
+      get().pushToast({ text: String(e), tone: "danger" });
+    }
+  },
+
+  async dismissPermissionGuide() {
+    set({ permissionGuideOpen: false });
+    await api.dismissPermissionGuide();
+    await get().refreshPermissions();
+  },
+
+  async relaunchApp() {
+    const fresh = await api.getPermissionStatus();
+    set({ permissions: fresh });
+    if (fresh.accessibilityGranted && get().permissionGuideOpen) {
+      set({ permissionGuideOpen: false });
+      const t = tFor(get().settings?.language ?? "zh-CN");
+      get().pushToast({ text: t.permStep2Active, tone: "ok" });
+      return;
+    }
+    await api.relaunchApp();
+  },
+
   async pasteSelected(id, plainText = false, copyOnly = false) {
     const t = tFor(get().settings?.language ?? "zh-CN");
     try {
@@ -422,7 +468,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   async startUpdateDownload() {
     const info = get().updateInfo;
-    if (!info?.assetUrl || !info.assetName) return;
+    if (!info?.assetUrl && !info?.portableAssetUrl) return;
     set({
       updateProgress: {
         stage: "downloading",
@@ -434,15 +480,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
       },
     });
     try {
-      const savedPath = await api.downloadUpdate(info.assetUrl, info.assetName, info.sha256Url);
+      const res = await api.installUpdateAndRelaunch(info);
       set({
         updateProgress: {
           stage: "done",
           downloadedBytes: info.assetSize ?? 0,
           totalBytes: info.assetSize ?? 0,
           percent: 100,
-          message: null,
-          savedPath,
+          message: res.message,
+          savedPath: res.fallbackManualPath,
         },
       });
     } catch (e) {

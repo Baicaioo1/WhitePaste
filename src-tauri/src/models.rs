@@ -208,8 +208,12 @@ pub struct PermissionStatus {
     pub platform: String,
     pub accessibility_granted: bool,
     pub stale_after_upgrade: bool,
+    pub ever_granted: bool,
+    pub post_update_pending: bool,
+    pub should_auto_guide: bool,
     pub bundle_id: String,
     pub needs_prompt: bool,
+    pub reset_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,8 +239,18 @@ pub struct UpdateInfo {
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
+    pub portable_asset_name: Option<String>,
+    pub portable_asset_url: Option<String>,
     pub sha256_url: Option<String>,
     pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallResult {
+    pub relaunching: bool,
+    pub fallback_manual_path: Option<String>,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

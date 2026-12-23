@@ -55,6 +55,10 @@ export function UpdateModal() {
             {updateInfo.notes || `WhitePaste v${updateInfo.latestVersion}`}
           </div>
 
+          <div className="text-[11.5px] leading-[1.48]" style={{ color: "var(--fg-muted)" }}>
+            {t.updateInPlaceNote}
+          </div>
+
           {updateProgress && (
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between text-[11.5px] tabular" style={{ color: "var(--fg-muted)" }}>
@@ -118,14 +122,20 @@ export function UpdateModal() {
               <button
                 type="button"
                 className="wp-btn wp-btn-primary h-8 px-3.5 rounded-lg text-[12px]"
-                onClick={() => void api.openDownloadedUpdate()}
+                onClick={() => {
+                  if (updateProgress?.savedPath) {
+                    void api.openDownloadedUpdate();
+                  } else {
+                    setUpdateModalOpen(false);
+                  }
+                }}
               >
                 <CheckCircle2 size={13} />
-                <span>{t.openInstaller}</span>
+                <span>{updateProgress?.message || t.openInstaller}</span>
               </button>
             ) : (
               updateInfo.hasUpdate &&
-              updateInfo.assetUrl && (
+              (updateInfo.assetUrl || updateInfo.portableAssetUrl) && (
                 <button
                   type="button"
                   disabled={downloading}

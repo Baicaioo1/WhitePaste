@@ -38,4 +38,11 @@ describe("useAppStore", () => {
     useAppStore.getState().clearMultiSelect();
     expect(useAppStore.getState().selectedIds).toEqual([]);
   });
+
+  it("opens and dismisses permission guide cleanly", async () => {
+    useAppStore.getState().setPermissionGuideOpen(true);
+    expect(useAppStore.getState().permissionGuideOpen).toBe(true);
+    await useAppStore.getState().dismissPermissionGuide();
+    expect(useAppStore.getState().permissionGuideOpen).toBe(false);
+  });
 });

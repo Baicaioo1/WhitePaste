@@ -3,7 +3,7 @@ use crate::clipboard::watcher::{
 };
 use crate::models::{
     AppInfo, AppSettings, ClipItem, ClipListQuery, ClipListResponse, Collection, DockMode,
-    PasteResult, PermissionStatus, StorageStats, UpdateInfo,
+    PasteResult, PermissionStatus, StorageStats, UpdateInfo, UpdateInstallResult,
 };
 use crate::platform::{self, FrontmostApp};
 use crate::settings as settings_io;
@@ -453,8 +453,58 @@ pub fn open_accessibility_settings() {
 
 #[tauri::command]
 pub fn reset_accessibility_tcc(state: State<'_, AppState>) -> Result<PermissionStatus, String> {
-    platform::reset_accessibility_tcc("com.baicai.whitepaste")?;
-    Ok(platform::query_permissions(&state.db))
+    let reset_error = platform::reset_accessibility_tcc("com.baicai.whitepaste").err();
+    let mut status = platform::query_permissions(&state.db);
+    status.reset_error = reset_error;
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn dismiss_permission_guide(state: State<'_, AppState>) {
+    platform::dismiss_permission_guide(&state.db);
+}
+
+#[tauri::command]
+pub fn relaunch_app(app: AppHandle) -> Result<(), String> {
+    updater::apply::spawn_relaunch_self()?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn install_update_and_relaunch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    info: UpdateInfo,
+) -> Result<UpdateInstallResult, String> {
+    let flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut guard) = state.update_cancel.lock() {
+        if let Some(prev) = guard.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
+        *guard = Some(flag.clone());
+    }
+
+    let app_handle = app.clone();
+    let res = updater::apply::install_update_and_relaunch(
+        &info,
+        &state.db,
+        state.paths.portable_mode,
+        flag,
+        move |payload| {
+            let _ = app_handle.emit("updater:progress", &payload);
+        },
+    )
+    .await?;
+
+    if res.relaunching {
+        let app_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            app_exit.exit(0);
+        });
+    }
+    Ok(res)
 }
 
 #[tauri::command]

@@ -106,14 +106,10 @@ pub fn reset_accessibility_tcc(_bundle_id: &str) -> Result<(), String> {
 }
 
 pub fn query_permissions(_db: &Arc<Mutex<Database>>) -> PermissionStatus {
-    PermissionStatus {
-        platform: "windows".to_string(),
-        accessibility_granted: true,
-        stale_after_upgrade: false,
-        bundle_id: "com.baicai.whitepaste".to_string(),
-        needs_prompt: false,
-    }
+    super::make_ok_status("windows", "com.baicai.whitepaste")
 }
+
+pub fn dismiss_permission_guide(_db: &Arc<Mutex<Database>>) {}
 
 pub fn simulate_paste() -> Result<(), String> {
     thread::sleep(Duration::from_millis(55));

@@ -144,15 +144,28 @@ pub fn open_accessibility_settings() {
 }
 
 pub fn reset_accessibility_tcc(bundle_id: &str) -> Result<(), String> {
-    let out = Command::new("tccutil")
+    let out = Command::new("/usr/bin/tccutil")
         .args(["reset", "Accessibility", bundle_id])
         .output()
         .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("tccutil reset failed: {err}"));
+    let reset_err = if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Some(if err.is_empty() {
+            "系统限制自动清除旧 TCC 记录，请在列表中选中旧项点「-」移除后重新勾选".to_string()
+        } else {
+            err
+        })
+    } else {
+        None
+    };
+
+    let granted = request_accessibility_permission();
+    if !granted {
+        open_accessibility_settings();
     }
-    let _ = request_accessibility_permission();
+    if let Some(msg) = reset_err {
+        return Err(msg);
+    }
     Ok(())
 }
 
@@ -164,32 +177,76 @@ pub fn current_exe_sha256() -> Option<String> {
 
 pub fn query_permissions(db: &Arc<Mutex<Database>>) -> PermissionStatus {
     let granted = is_accessibility_granted();
-    let mut stale_after_upgrade = false;
+    let current_hash = current_exe_sha256().unwrap_or_default();
 
-    if let Some(current_hash) = current_exe_sha256() {
+    let (prev_granted_hash, ever_granted, post_update_pending, prompted_hash) =
         if let Ok(guard) = db.lock() {
-            let prev = guard.get_meta("exe_sha256").ok().flatten();
-            match prev {
-                Some(old) if old != current_hash => {
-                    if !granted {
-                        stale_after_upgrade = true;
-                    }
-                    let _ = guard.set_meta("exe_sha256", &current_hash);
-                }
-                None => {
-                    let _ = guard.set_meta("exe_sha256", &current_hash);
-                }
-                _ => {}
-            }
+            let prev = guard.get_meta("perm_granted_exe_sha256").ok().flatten();
+            let ever = guard
+                .get_meta("perm_ever_granted")
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("1");
+            let pending = guard
+                .get_meta("post_update_pending")
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("1");
+            let prompted = guard
+                .get_meta("perm_upgrade_prompted_sha256")
+                .ok()
+                .flatten();
+            (prev, ever, pending, prompted)
+        } else {
+            (None, false, false, None)
+        };
+
+    let eval = super::evaluate_permission_state(
+        granted,
+        &current_hash,
+        prev_granted_hash.as_deref(),
+        ever_granted,
+        post_update_pending,
+        prompted_hash.as_deref(),
+    );
+
+    if let Ok(guard) = db.lock() {
+        if eval.update_granted_hash {
+            let _ = guard.set_meta("perm_granted_exe_sha256", &current_hash);
+            let _ = guard.set_meta("perm_ever_granted", "1");
+        }
+        if eval.clear_pending {
+            let _ = guard.set_meta("post_update_pending", "");
+            let _ = guard.set_meta("perm_upgrade_prompted_sha256", "");
         }
     }
 
     PermissionStatus {
         platform: "macos".to_string(),
         accessibility_granted: granted,
-        stale_after_upgrade,
+        stale_after_upgrade: eval.stale_after_upgrade,
+        ever_granted: ever_granted || granted,
+        post_update_pending: if eval.clear_pending {
+            false
+        } else {
+            post_update_pending
+        },
+        should_auto_guide: eval.should_auto_guide,
         bundle_id: BUNDLE_ID.to_string(),
         needs_prompt: !granted,
+        reset_error: None,
+    }
+}
+
+pub fn dismiss_permission_guide(db: &Arc<Mutex<Database>>) {
+    let current_hash = current_exe_sha256().unwrap_or_default();
+    if let Ok(guard) = db.lock() {
+        if !current_hash.is_empty() {
+            let _ = guard.set_meta("perm_upgrade_prompted_sha256", &current_hash);
+        }
+        let _ = guard.set_meta("post_update_pending", "");
     }
 }
 

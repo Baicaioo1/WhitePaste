@@ -64,6 +64,8 @@ export function SettingsModal() {
     clearHistory,
     permissions,
     refreshPermissions,
+    setPermissionGuideOpen,
+    relaunchApp,
     appInfo,
     updateInfo,
     updateChecking,
@@ -453,11 +455,18 @@ export function SettingsModal() {
                     <button
                       type="button"
                       className="wp-btn wp-btn-primary h-8 px-3.5 rounded-lg"
+                      onClick={() => setPermissionGuideOpen(true)}
+                    >
+                      {t.openPermGuide}
+                    </button>
+                    <button
+                      type="button"
+                      className="wp-btn wp-btn-surface h-8 px-3.5 rounded-lg"
                       onClick={() => {
-                        void api.requestAccessibility().then(() => refreshPermissions());
+                        void api.resetAccessibilityTcc().then(() => refreshPermissions());
                       }}
                     >
-                      {t.requestAx}
+                      {t.resetAx}
                     </button>
                     <button
                       type="button"
@@ -469,12 +478,19 @@ export function SettingsModal() {
                     <button
                       type="button"
                       className="wp-btn wp-btn-surface h-8 px-3.5 rounded-lg"
-                      onClick={() => {
-                        void api.resetAccessibilityTcc().then(() => refreshPermissions());
-                      }}
+                      onClick={() => void relaunchApp()}
                     >
-                      {t.resetAx}
+                      {t.relaunchNow}
                     </button>
+                  </div>
+                )}
+
+                {permissions?.resetError && (
+                  <div
+                    className="rounded-xl p-3 text-[12px]"
+                    style={{ background: "var(--warn-soft)", border: "1px solid rgba(251,191,36,0.35)", color: "var(--fg-2)" }}
+                  >
+                    {permissions.resetError}
                   </div>
                 )}
               </div>

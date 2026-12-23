@@ -48,6 +48,12 @@
   - 独立 Rust 线程监听（Windows 原生 `AddClipboardFormatListener` / macOS `NSPasteboard.changeCount`）+ SQLite WAL & FTS5（`trigram` 中英文毫秒检索，短词自动回退 `LIKE`）+ SHA-256 去重顶置 + 图片 Blob 独立落盘与孤立回收。
   - 全键盘极速流：`↑↓←→` 导航、`Enter` 回焦粘贴、`Shift+Enter` 纯文本粘贴、`Cmd/Ctrl+1~9` 直贴、多选合并粘贴（换行/空格/逗号）、`Esc` 逐层退出。
   - 内置 `3px` 拖拽死区防抖、多屏工作区钳位与 `(0, 0)` 坐标保护、原子写入（`.wppart` + 退避重试）、macOS 辅助功能 TCC 升级指纹自愈与 GitHub Release 应用内更新中心。
+- **原位单实例热更新（绝不出现两个软件）**：
+  - macOS：自动定位当前 `.app`（若运行自只读 DMG 或 `AppTranslocation` 则覆盖 `/Applications/WhitePaste.app`），经 `SHA256SUMS.txt`、`CFBundleIdentifier` 与 `codesign` 校验后原子替换（可写目录直接 rename，系统目录弹单次管理员授权），并用 `lsregister -f` + PID 等待单实例 `open` 重启（绝不使用 `open -n`）。
+  - Windows：便携版原位替换 `WhitePaste.exe`（保留 `portable.flag` 与 `./data/`），安装版通过隐藏脚本执行 NSIS 静默同路径覆盖（`/S /D=...`），全程无黑框、不残留重复软件与临时包。
+- **升级后权限重置与分步引导向导**：
+  - 修复 TCC 权限检查在未授权时覆盖旧指纹导致升级失效状态丢失的问题；原位更新前写入 `post_update_pending`，重启后若辅助功能未激活则自动弹出 `PermissionGuideModal`。
+  - 提供清晰 3 步引导：一键 `tccutil reset Accessibility` 清除失效旧记录并重新打开系统设置（若系统拦截则内联给出点「-」移除说明）、1.5s 实时轮询检测授权状态、以及单实例安全「我已开启，立即重启」。
 <!-- AUTO:WHATS_NEW:END -->
 
 ---

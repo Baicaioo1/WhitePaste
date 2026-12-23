@@ -11,6 +11,7 @@ import type {
   PermissionStatus,
   StorageStats,
   UpdateInfo,
+  UpdateInstallResult,
   UpdateProgressPayload,
 } from "../types";
 
@@ -487,12 +488,32 @@ export const api = {
 
   async getPermissionStatus(): Promise<PermissionStatus> {
     if (isTauri) return call<PermissionStatus>("get_permission_status");
+    const isPermPreview =
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("guide") === "perm";
+    if (isPermPreview) {
+      return {
+        platform: "macos",
+        accessibilityGranted: false,
+        staleAfterUpgrade: true,
+        everGranted: true,
+        postUpdatePending: true,
+        shouldAutoGuide: true,
+        bundleId: "com.baicai.whitepaste",
+        needsPrompt: true,
+        resetError: null,
+      };
+    }
     return {
       platform: "macos",
       accessibilityGranted: true,
       staleAfterUpgrade: false,
+      everGranted: true,
+      postUpdatePending: false,
+      shouldAutoGuide: false,
       bundleId: "com.baicai.whitepaste",
       needsPrompt: false,
+      resetError: null,
     };
   },
 
@@ -510,6 +531,14 @@ export const api = {
     return this.getPermissionStatus();
   },
 
+  async dismissPermissionGuide(): Promise<void> {
+    if (isTauri) return call<void>("dismiss_permission_guide");
+  },
+
+  async relaunchApp(): Promise<void> {
+    if (isTauri) return call<void>("relaunch_app");
+  },
+
   async checkForUpdates(): Promise<UpdateInfo> {
     if (isTauri) return call<UpdateInfo>("check_for_updates");
     return {
@@ -521,8 +550,19 @@ export const api = {
       assetName: null,
       assetUrl: null,
       assetSize: null,
+      portableAssetName: null,
+      portableAssetUrl: null,
       sha256Url: null,
       source: "mock",
+    };
+  },
+
+  async installUpdateAndRelaunch(info: UpdateInfo): Promise<UpdateInstallResult> {
+    if (isTauri) return call<UpdateInstallResult>("install_update_and_relaunch", { info });
+    return {
+      relaunching: true,
+      fallbackManualPath: null,
+      message: "预览模式：将原位替换并单实例重启。",
     };
   },
 
