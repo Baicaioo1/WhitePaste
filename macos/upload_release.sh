@@ -11,6 +11,8 @@ VERSION="${TAG#v}"
 REPO="${GITHUB_REPO:-Baicaioo1/WhitePaste}"
 
 echo "==> Building WhitePaste ${TAG} (macOS)..."
+mkdir -p src-tauri/target
+touch src-tauri/target/.metadata_never_index
 npm ci
 npm run typecheck
 npm test
@@ -27,6 +29,14 @@ mkdir -p dist
 DMG_OUT="dist/WhitePaste-v${VERSION}-macos.dmg"
 cp -f "$DMG_SRC" "$DMG_OUT"
 (cd dist && shasum -a 256 "$(basename "$DMG_OUT")" > SHA256SUMS.txt)
+
+# Unregister and remove the intermediate bundle so Spotlight/LaunchServices never lists a duplicate app.
+BUNDLE_APP="src-tauri/target/release/bundle/macos/WhitePaste.app"
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -d "$BUNDLE_APP" ]]; then
+  "$LSREG" -u "$ROOT_DIR/$BUNDLE_APP" >/dev/null 2>&1 || true
+  rm -rf "$BUNDLE_APP"
+fi
 
 echo "==> Uploading macOS artifacts to ${REPO} Release ${TAG}..."
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then

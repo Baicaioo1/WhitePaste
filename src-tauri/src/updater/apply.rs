@@ -113,10 +113,32 @@ mod platform_impl {
     use std::fs;
     use std::process::Command;
 
+    const LSREGISTER_PATH: &str =
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
+    fn unregister_ls_path(path: &Path) {
+        let _ = Command::new(LSREGISTER_PATH)
+            .args(["-u"])
+            .arg(path)
+            .status();
+    }
+
+    fn cleanup_stage_dir(stage_dir: &Path) {
+        let unpacked_app = stage_dir.join("unpacked").join("WhitePaste.app");
+        if unpacked_app.exists() {
+            unregister_ls_path(&unpacked_app);
+        }
+        let _ = fs::remove_dir_all(stage_dir);
+    }
+
     struct DmgMountGuard(PathBuf);
 
     impl Drop for DmgMountGuard {
         fn drop(&mut self) {
+            let mounted_app = self.0.join("WhitePaste.app");
+            if mounted_app.exists() {
+                unregister_ls_path(&mounted_app);
+            }
             let _ = Command::new("/usr/bin/hdiutil")
                 .args(["detach", "-force", "-quiet"])
                 .arg(&self.0)
@@ -316,7 +338,7 @@ mod platform_impl {
         )
         .await;
         if let Err(e) = download_res {
-            let _ = fs::remove_dir_all(&stage_dir);
+            cleanup_stage_dir(&stage_dir);
             return Err(e);
         }
 
@@ -333,13 +355,13 @@ mod platform_impl {
         let new_app = match extract_update_app(&archive_path, &extract_dir) {
             Ok(p) => p,
             Err(e) => {
-                let _ = fs::remove_dir_all(&stage_dir);
+                cleanup_stage_dir(&stage_dir);
                 return Err(e);
             }
         };
 
         if let Err(e) = verify_bundle_identity_and_signature(&new_app) {
-            let _ = fs::remove_dir_all(&stage_dir);
+            cleanup_stage_dir(&stage_dir);
             return Err(e);
         }
 
@@ -370,10 +392,11 @@ mod platform_impl {
                 let r = swap_dir_atomic(&new_app, &target_path);
                 if r.is_ok() {
                     let _ = Command::new("/usr/bin/touch").arg(&target_path).status();
-                    let _ = fs::remove_dir_all(&stage_dir);
+                    cleanup_stage_dir(&stage_dir);
                 }
                 r
             } else {
+                unregister_ls_path(&new_app);
                 apply_bundle_with_admin(&new_app, &target_path, &stage_dir)
             }
         } else {
@@ -393,12 +416,12 @@ mod platform_impl {
                     e.to_string()
                 });
             let _ = fs::remove_file(&bak);
-            let _ = fs::remove_dir_all(&stage_dir);
+            cleanup_stage_dir(&stage_dir);
             r
         };
 
         if let Err(e) = replace_res {
-            let _ = fs::remove_dir_all(&stage_dir);
+            cleanup_stage_dir(&stage_dir);
             if let Ok(guard) = db.lock() {
                 let _ = guard.set_meta("post_update_pending", "");
             }
