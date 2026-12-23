@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 260" fill="none">
+  <rect width="1120" height="260" rx="18" fill="#0A0D18" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <text x="36" y="38" fill="#F5F7FC" font-family="-apple-system,PingFang SC,sans-serif" font-size="16" font-weight="700">WhitePaste 双端架构（Tauri 2 + Rust 稳态内核）</text>
+
+  <rect x="36" y="64" width="240" height="162" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#0A84FF" stroke-opacity="0.45"/>
+  <text x="56" y="92" fill="#72B7FF" font-family="-apple-system,PingFang SC,sans-serif" font-size="13.5" font-weight="600">React 19 + Liquid Glass UI</text>
+  <text x="56" y="118" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• 列表 / 卡片 / 底部Dock / 侧栏</text>
+  <text x="56" y="140" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• @tanstack/react-virtual 虚拟化</text>
+  <text x="56" y="162" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• PastePal 详情编辑与快捷转换</text>
+  <text x="56" y="184" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• 3px 拖拽死区 + 全键盘导航</text>
+  <text x="56" y="206" fill="#9AA4BC" font-family="SF Mono,monospace" font-size="11">Zustand · Tailwind v4</text>
+
+  <line x1="276" y1="145" x2="320" y2="145" stroke="#5AA8FF" stroke-width="2" stroke-dasharray="4 4"/>
+
+  <rect x="320" y="64" width="250" height="162" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#30D158" stroke-opacity="0.42"/>
+  <text x="340" y="92" fill="#4ADE80" font-family="-apple-system,PingFang SC,sans-serif" font-size="13.5" font-weight="600">Rust 剪贴板与分类引擎</text>
+  <text x="340" y="118" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• clipboard-rs 独立监听线程</text>
+  <text x="340" y="140" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• 自写防环守卫 (SelfWriteGuard)</text>
+  <text x="340" y="162" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• 隐私类型 + 密码管理器忽略</text>
+  <text x="340" y="184" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• 自动识别 Color/Link/Code/File</text>
+  <text x="340" y="206" fill="#9AA4BC" font-family="SF Mono,monospace" font-size="11">async worker channel</text>
+
+  <line x1="570" y1="145" x2="614" y2="145" stroke="#4ADE80" stroke-width="2" stroke-dasharray="4 4"/>
+
+  <rect x="614" y="64" width="228" height="162" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#A855F7" stroke-opacity="0.45"/>
+  <text x="634" y="92" fill="#C084FC" font-family="-apple-system,PingFang SC,sans-serif" font-size="13.5" font-weight="600">SQLite WAL + Blob 存储</text>
+  <text x="634" y="118" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• FTS5 trigram 中英文检索</text>
+  <text x="634" y="140" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• SHA-256 去重与顶置计次</text>
+  <text x="634" y="162" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• 图片原图/缩略图分离回收</text>
+  <text x="634" y="184" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">• .wppart fsync 原子写</text>
+  <text x="634" y="206" fill="#9AA4BC" font-family="SF Mono,monospace" font-size="11">豁免置顶与集合条目</text>
+
+  <line x1="842" y1="145" x2="876" y2="145" stroke="#C084FC" stroke-width="2" stroke-dasharray="4 4"/>
+
+  <rect x="876" y="64" width="208" height="162" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#F59E0B" stroke-opacity="0.45"/>
+  <text x="896" y="92" fill="#FBBF24" font-family="-apple-system,PingFang SC,sans-serif" font-size="13.5" font-weight="600">双端原生系统层</text>
+  <text x="896" y="118" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">macOS: NSGlassEffectView</text>
+  <text x="896" y="140" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">macOS: TCC 权限自愈</text>
+  <text x="896" y="162" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">Win: Acrylic / Mica 材质</text>
+  <text x="896" y="184" fill="#CBD5E1" font-family="-apple-system,PingFang SC,sans-serif" font-size="12">双端: 回焦 + enigo 粘贴</text>
+  <text x="896" y="206" fill="#9AA4BC" font-family="SF Mono,monospace" font-size="11">GitHub Release 更新</text>
+</svg>

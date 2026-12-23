@@ -1,0 +1,161 @@
+import { useEffect, useRef } from "react";
+import { useAppStore } from "./store/useAppStore";
+import { api, isTauri, type UpdateProgressPayload } from "./lib/tauri";
+import { useKeyboardNav } from "./hooks/useKeyboardNav";
+import { isMacPlatform } from "./lib/transforms";
+import { tFor } from "./lib/i18n";
+import { TitleBar } from "./components/TitleBar";
+import { Sidebar } from "./components/Sidebar";
+import { ClipStream } from "./components/ClipStream";
+import { InspectorPanel } from "./components/InspectorPanel";
+import { QuickLookModal } from "./components/QuickLookModal";
+import { MultiSelectBar } from "./components/MultiSelectBar";
+import { SettingsModal } from "./components/SettingsModal";
+import { UpdateModal } from "./components/UpdateModal";
+import { ToastHost } from "./components/ToastHost";
+
+function applyThemeAttr(theme: "system" | "dark" | "light") {
+  const root = document.documentElement;
+  if (theme === "system") {
+    const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
+    root.setAttribute("data-theme", prefersDark ? "dark" : "light");
+  } else {
+    root.setAttribute("data-theme", theme);
+  }
+}
+
+export default function App() {
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const {
+    init,
+    settings,
+    dockMode,
+    inspectorOpen,
+    refreshClips,
+    openSettings,
+    setUpdateModalOpen,
+    checkForUpdates,
+  } = useAppStore();
+
+  useKeyboardNav(searchInputRef);
+
+  useEffect(() => {
+    if (!isTauri) {
+      document.documentElement.classList.add("is-browser-preview");
+    }
+    void init();
+  }, [init]);
+
+  // Apply theme & listen to OS appearance changes
+  useEffect(() => {
+    const queryTheme = !isTauri
+      ? new URLSearchParams(window.location.search).get("theme")
+      : null;
+    const override = queryTheme === "light" || queryTheme === "dark" ? queryTheme : null;
+    const theme = override ?? settings?.theme ?? "dark";
+    applyThemeAttr(theme);
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!mq) return;
+    const onChange = () => {
+      if (!override && (useAppStore.getState().settings?.theme ?? "system") === "system") {
+        applyThemeAttr("system");
+      }
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [settings?.theme]);
+
+  // Subscribe to Rust backend events
+  useEffect(() => {
+    const cleanups: (() => void)[] = [];
+    void api.listenEvent<number>("clipboard:updated", () => void refreshClips()).then((u) => cleanups.push(u));
+    void api.listenEvent("app:window-shown", () => {
+      void refreshClips();
+      window.setTimeout(() => searchInputRef.current?.focus(), 40);
+    }).then((u) => cleanups.push(u));
+    void api.listenEvent("app:open-settings", () => openSettings("general")).then((u) => cleanups.push(u));
+    void api.listenEvent("app:open-update", () => {
+      setUpdateModalOpen(true);
+      void checkForUpdates(false);
+    }).then((u) => cleanups.push(u));
+    void api.listenEvent<boolean>("app:monitoring-changed", (paused) => {
+      const s = useAppStore.getState().settings;
+      if (s) useAppStore.setState({ settings: { ...s, monitoringPaused: paused } });
+    }).then((u) => cleanups.push(u));
+    void api.listenEvent<UpdateProgressPayload>("updater:progress", (p) => {
+      useAppStore.setState({ updateProgress: p });
+    }).then((u) => cleanups.push(u));
+
+    let saveTimer: number | undefined;
+    const onResizeOrMove = () => {
+      if (!isTauri) return;
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => void api.saveWindowGeometry(), 400);
+    };
+    window.addEventListener("resize", onResizeOrMove);
+
+    return () => {
+      cleanups.forEach((fn) => fn());
+      window.removeEventListener("resize", onResizeOrMove);
+      window.clearTimeout(saveTimer);
+    };
+  }, [refreshClips, openSettings, setUpdateModalOpen, checkForUpdates]);
+
+  const t = tFor(settings?.language ?? "zh-CN");
+  const isMac = isMacPlatform();
+
+  return (
+    <div className="wp-shell">
+      <TitleBar searchInputRef={searchInputRef} />
+
+      {dockMode === "floating" ? (
+        <main className="wp-layer flex-1 min-h-0 flex overflow-hidden">
+          <Sidebar />
+          <ClipStream />
+          {inspectorOpen && <InspectorPanel />}
+        </main>
+      ) : (
+        <main className="wp-layer flex-1 min-h-0 flex flex-col overflow-hidden">
+          <Sidebar />
+          <ClipStream />
+        </main>
+      )}
+
+      {/* Bottom Keyboard Shortcut Bar */}
+      <footer
+        className="wp-layer h-8 px-3.5 flex items-center justify-between gap-4 text-[11px] shrink-0 select-none"
+        style={{
+          borderTop: "1px solid var(--border-subtle)",
+          color: "var(--fg-muted)",
+          background: "var(--surface-rail)",
+        }}
+      >
+        <div className="flex items-center gap-3.5 overflow-hidden">
+          <span className="inline-flex items-center gap-1 shrink-0">
+            <span className="wp-kbd">↵</span>
+            <span>{t.shortcutBarPaste}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 shrink-0">
+            <span className="wp-kbd">⇧↵</span>
+            <span>{t.shortcutBarPlain}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 shrink-0">
+            <span className="wp-kbd">Space</span>
+            <span>{t.shortcutBarPreview}</span>
+          </span>
+          <span className="inline-flex items-center gap-1 shrink-0">
+            <span className="wp-kbd">{isMac ? "⌘1-9" : "^1-9"}</span>
+            <span>{t.shortcutBarQuick}</span>
+          </span>
+        </div>
+        <span className="truncate hidden sm:inline">{t.shortcutBarMulti}</span>
+      </footer>
+
+      <MultiSelectBar />
+      <QuickLookModal />
+      <SettingsModal />
+      <UpdateModal />
+      <ToastHost />
+    </div>
+  );
+}

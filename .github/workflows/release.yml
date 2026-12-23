@@ -1,0 +1,116 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macos
+          - os: windows-latest
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Resolve Version
+        id: ver
+        shell: bash
+        run: |
+          RAW="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${RAW#v}"
+          echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build macOS DMG
+        if: matrix.platform == 'macos'
+        run: |
+          npm run tauri build -- --bundles app,dmg
+          mkdir -p out
+          DMG="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)"
+          cp "$DMG" "out/WhitePaste-${{ steps.ver.outputs.tag }}-macos.dmg"
+
+      - name: Build Windows Setup EXE & Portable ZIP
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          npm run tauri build -- --bundles nsis
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $exe = Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          Copy-Item $exe.FullName "out/WhitePaste-${{ steps.ver.outputs.tag }}-win64-setup.exe" -Force
+          $portableDir = "out/portable"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item "src-tauri/target/release/whitepaste.exe" "$portableDir/WhitePaste.exe" -Force
+          Set-Content "$portableDir/portable.flag" "1" -Encoding utf8
+          Compress-Archive -Path "$portableDir/*" -DestinationPath "out/WhitePaste-${{ steps.ver.outputs.tag }}-win64-portable.zip" -Force
+          Remove-Item $portableDir -Recurse -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: out/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+      - name: Compute SHA256SUMS and Release Notes
+        id: meta
+        run: |
+          RAW="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="v${RAW#v}"
+          VER="${TAG#v}"
+          (cd release_assets && sha256sum * > SHA256SUMS.txt)
+          python3 - "$VER" << 'PYEOF'
+          import re, sys, pathlib
+          ver = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^##\s+v?{re.escape(ver)}\b[^\n]*\n(.*?)(?=\n##\s+|\Z)", text, re.M | re.S)
+          section = m.group(1).strip() if m else f"- WhitePaste v{ver}"
+          body = f"<!-- WHITEPASTE_CHANGELOG_START -->\n{section}\n<!-- WHITEPASTE_CHANGELOG_END -->\n"
+          pathlib.Path("release_body.md").write_text(body, encoding="utf-8")
+          PYEOF
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: WhitePaste ${{ steps.meta.outputs.tag }}
+          body_path: release_body.md
+          files: release_assets/*

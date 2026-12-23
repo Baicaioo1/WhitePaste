@@ -1,0 +1,17 @@
+# WhitePaste 更新日志
+
+## v1.0.0 (2026-12-24)
+
+- **首个双端开源正式版（macOS 14+ & Windows 10/11）**：基于 **Tauri 2 + Rust + React 19 + Tailwind CSS v4** 构建，融合 **PasteNow 的 Apple Liquid Glass 界面**、**PastePal 的集合与转换工作流** 以及 **Ditto 的稳态内核与全键盘极速效率**。
+- **PasteNow 液态玻璃界面与智能预览**：
+  - macOS 原生 `NSGlassEffectView`（旧版系统自动回退 `NSVisualEffectView`）+ Windows Acrylic/Mica 毛玻璃底座，顶部 `1px` 镜面高光与暗边防融描边，支持跟随系统/深色/浅色主题。
+  - 支持 **紧凑列表 / 卡片网格** 双视图以及 **悬浮弹窗 / 底部 Dock / 侧边抽屉** 三种停靠形态。
+  - 自动识别文本、链接、代码、JSON、颜色、图片与文件：色块 HEX/RGB、缩略图与分辨率、域名标签、等宽代码块与相对时间，空格键一键 Quick Look 放大预览。
+- **PastePal 补充功能**：
+  - 自定义彩色 **集合（Collections）** 管理，置顶与集合内条目永久豁免自动清理。
+  - 可折叠右侧详情侧栏：在线编辑保存（`Cmd/Ctrl+S`）、一键 Trim/单行/去空行/JSON 格式化与压缩/大小写转换。
+  - 隐私保护：默认忽略 1Password / Bitwarden / KeePassXC / Keychain Access 等密码管理器，原生过滤 macOS `ConcealedType`/`TransientType` 与 Windows 隐私剪贴板格式。
+- **Ditto 稳定性与全键盘效率**：
+  - 独立 Rust 线程监听（Windows 原生 `AddClipboardFormatListener` / macOS `NSPasteboard.changeCount`）+ SQLite WAL & FTS5（`trigram` 中英文毫秒检索，短词自动回退 `LIKE`）+ SHA-256 去重顶置 + 图片 Blob 独立落盘与孤立回收。
+  - 全键盘极速流：`↑↓←→` 导航、`Enter` 回焦粘贴、`Shift+Enter` 纯文本粘贴、`Cmd/Ctrl+1~9` 直贴、多选合并粘贴（换行/空格/逗号）、`Esc` 逐层退出。
+  - 内置 `3px` 拖拽死区防抖、多屏工作区钳位与 `(0, 0)` 坐标保护、原子写入（`.wppart` + 退避重试）、macOS 辅助功能 TCC 升级指纹自愈与 GitHub Release 应用内更新中心。

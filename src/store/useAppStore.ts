@@ -1,0 +1,472 @@
+import { create } from "zustand";
+import { api } from "../lib/tauri";
+import { tFor } from "../lib/i18n";
+import type {
+  AppInfo,
+  AppSettings,
+  ClipCounts,
+  ClipItem,
+  ClipKind,
+  Collection,
+  DockMode,
+  PermissionStatus,
+  StorageStats,
+  UpdateInfo,
+  UpdateProgressPayload,
+  ViewMode,
+} from "../types";
+
+export interface ToastMessage {
+  id: number;
+  text: string;
+  tone?: "info" | "ok" | "warn" | "danger";
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+export type FilterMode = "all" | "pinned" | ClipKind;
+
+interface AppStore {
+  clips: ClipItem[];
+  total: number;
+  counts: ClipCounts;
+  collections: Collection[];
+  blobCache: Record<string, string>;
+
+  search: string;
+  filter: FilterMode;
+  activeCollectionId: number | null;
+  selectedId: number | null;
+  selectedIds: number[];
+
+  viewMode: ViewMode;
+  dockMode: DockMode;
+  inspectorOpen: boolean;
+  quickLookOpen: boolean;
+  settingsOpen: boolean;
+  settingsTab: "general" | "storage" | "privacy" | "permissions" | "updates";
+  updateModalOpen: boolean;
+
+  settings: AppSettings | null;
+  appInfo: AppInfo | null;
+  permissions: PermissionStatus | null;
+  storageStats: StorageStats | null;
+  updateInfo: UpdateInfo | null;
+  updateChecking: boolean;
+  updateProgress: UpdateProgressPayload | null;
+  toasts: ToastMessage[];
+
+  init: () => Promise<void>;
+  refreshClips: () => Promise<void>;
+  refreshCollections: () => Promise<void>;
+  refreshPermissions: () => Promise<void>;
+  refreshStorageStats: () => Promise<void>;
+  loadBlobPreview: (relPath: string) => Promise<void>;
+
+  setSearch: (q: string) => void;
+  setFilter: (f: FilterMode) => void;
+  setActiveCollection: (id: number | null) => void;
+  setSelectedId: (id: number | null) => void;
+  toggleMultiSelect: (id: number) => void;
+  clearMultiSelect: () => void;
+  moveSelection: (delta: number) => void;
+
+  setViewMode: (m: ViewMode) => void;
+  setDockMode: (m: DockMode) => Promise<void>;
+  setInspectorOpen: (open: boolean) => void;
+  setQuickLookOpen: (open: boolean) => void;
+  openSettings: (tab?: AppStore["settingsTab"]) => void;
+  closeSettings: () => void;
+  setUpdateModalOpen: (open: boolean) => void;
+
+  pasteSelected: (id: number, plainText?: boolean, copyOnly?: boolean) => Promise<void>;
+  mergePasteSelected: (separator: string) => Promise<void>;
+  updateClipText: (id: number, text: string) => Promise<void>;
+  togglePin: (id: number) => Promise<void>;
+  deleteSelected: (ids: number[]) => Promise<void>;
+  clearHistory: (includePinned: boolean) => Promise<void>;
+
+  createCollection: (name: string, color: string) => Promise<void>;
+  deleteCollection: (id: number) => Promise<void>;
+  toggleClipCollection: (clipId: number, collectionId: number) => Promise<void>;
+
+  saveSettings: (next: AppSettings) => Promise<boolean>;
+  toggleMonitoring: () => Promise<void>;
+  checkForUpdates: (silent?: boolean) => Promise<void>;
+  startUpdateDownload: () => Promise<void>;
+  cancelUpdateDownload: () => Promise<void>;
+  pushToast: (toast: Omit<ToastMessage, "id">) => void;
+  dismissToast: (id: number) => void;
+}
+
+const emptyCounts: ClipCounts = {
+  all: 0,
+  pinned: 0,
+  text: 0,
+  link: 0,
+  image: 0,
+  file: 0,
+  color: 0,
+  code: 0,
+  richText: 0,
+};
+
+let toastSeq = 1;
+
+export const useAppStore = create<AppStore>((set, get) => ({
+  clips: [],
+  total: 0,
+  counts: emptyCounts,
+  collections: [],
+  blobCache: {},
+
+  search: "",
+  filter: "all",
+  activeCollectionId: null,
+  selectedId: null,
+  selectedIds: [],
+
+  viewMode: "list",
+  dockMode: "floating",
+  inspectorOpen: true,
+  quickLookOpen: false,
+  settingsOpen: false,
+  settingsTab: "general",
+  updateModalOpen: false,
+
+  settings: null,
+  appInfo: null,
+  permissions: null,
+  storageStats: null,
+  updateInfo: null,
+  updateChecking: false,
+  updateProgress: null,
+  toasts: [],
+
+  async init() {
+    const [settings, appInfo, permissions, collections] = await Promise.all([
+      api.getSettings(),
+      api.getAppInfo(),
+      api.getPermissionStatus(),
+      api.listCollections(),
+    ]);
+    set({
+      settings,
+      appInfo,
+      permissions,
+      collections,
+      viewMode: settings.defaultView === "grid" ? "grid" : "list",
+      dockMode: settings.windowGeometry.dockMode,
+    });
+    await get().refreshClips();
+    if (settings.autoCheckUpdates && !settings.suppressUpdatePrompt) {
+      void get().checkForUpdates(true);
+    }
+  },
+
+  async refreshClips() {
+    const { search, filter, activeCollectionId, selectedId } = get();
+    const res = await api.listClips({
+      search: search.trim() || null,
+      kind: filter !== "all" && filter !== "pinned" ? filter : null,
+      pinnedOnly: filter === "pinned" ? true : null,
+      collectionId: activeCollectionId,
+      limit: 500,
+    });
+    const stillExists = selectedId != null && res.items.some((c) => c.id === selectedId);
+    set({
+      clips: res.items,
+      total: res.total,
+      counts: res.counts,
+      selectedId: stillExists ? selectedId : res.items[0]?.id ?? null,
+    });
+    for (const item of res.items) {
+      if (item.kind === "image" && item.thumbPath && !get().blobCache[item.thumbPath]) {
+        void get().loadBlobPreview(item.thumbPath);
+      }
+    }
+  },
+
+  async refreshCollections() {
+    const collections = await api.listCollections();
+    set({ collections });
+  },
+
+  async refreshPermissions() {
+    const permissions = await api.getPermissionStatus();
+    set({ permissions });
+  },
+
+  async refreshStorageStats() {
+    const storageStats = await api.getStorageStats();
+    set({ storageStats });
+  },
+
+  async loadBlobPreview(relPath: string) {
+    if (get().blobCache[relPath]) return;
+    try {
+      const dataUrl = await api.getBlobPreview(relPath);
+      set((s) => ({ blobCache: { ...s.blobCache, [relPath]: dataUrl } }));
+    } catch {
+      // Missing thumbnail is handled softly by card placeholder
+    }
+  },
+
+  setSearch(q) {
+    set({ search: q });
+    void get().refreshClips();
+  },
+
+  setFilter(f) {
+    set({ filter: f, activeCollectionId: null, selectedIds: [] });
+    void get().refreshClips();
+  },
+
+  setActiveCollection(id) {
+    set({ activeCollectionId: id, filter: "all", selectedIds: [] });
+    void get().refreshClips();
+  },
+
+  setSelectedId(id) {
+    set({ selectedId: id, selectedIds: [] });
+  },
+
+  toggleMultiSelect(id) {
+    set((s) => {
+      const exists = s.selectedIds.includes(id);
+      const next = exists ? s.selectedIds.filter((x) => x !== id) : [...s.selectedIds, id];
+      return { selectedIds: next, selectedId: id };
+    });
+  },
+
+  clearMultiSelect() {
+    set({ selectedIds: [] });
+  },
+
+  moveSelection(delta) {
+    const { clips, selectedId } = get();
+    if (clips.length === 0) return;
+    const curIdx = clips.findIndex((c) => c.id === selectedId);
+    const nextIdx =
+      curIdx === -1
+        ? 0
+        : Math.max(0, Math.min(clips.length - 1, curIdx + delta));
+    set({ selectedId: clips[nextIdx].id, selectedIds: [] });
+  },
+
+  setViewMode(m) {
+    set({ viewMode: m });
+    const s = get().settings;
+    if (s) {
+      void api.saveSettings({ ...s, defaultView: m }).then((saved) => set({ settings: saved }));
+    }
+  },
+
+  async setDockMode(m) {
+    set({ dockMode: m, inspectorOpen: m === "floating" ? get().inspectorOpen : false });
+    await api.setDockMode(m);
+    const s = get().settings;
+    if (s) {
+      set({ settings: { ...s, windowGeometry: { ...s.windowGeometry, dockMode: m } } });
+    }
+  },
+
+  setInspectorOpen(open) {
+    set({ inspectorOpen: open });
+  },
+
+  setQuickLookOpen(open) {
+    set({ quickLookOpen: open });
+  },
+
+  openSettings(tab = "general") {
+    set({ settingsOpen: true, settingsTab: tab });
+    void get().refreshPermissions();
+    void get().refreshStorageStats();
+  },
+
+  closeSettings() {
+    set({ settingsOpen: false });
+  },
+
+  setUpdateModalOpen(open) {
+    set({ updateModalOpen: open });
+  },
+
+  async pasteSelected(id, plainText = false, copyOnly = false) {
+    const t = tFor(get().settings?.language ?? "zh-CN");
+    try {
+      const res = await api.pasteClip(id, plainText, copyOnly);
+      if (res.fallbackCopyOnly) {
+        get().pushToast({
+          text: t.missingAxToast,
+          tone: "warn",
+          actionLabel: t.goAuthorize,
+          onAction: () => get().openSettings("permissions"),
+        });
+      } else if (copyOnly || !res.pasted) {
+        get().pushToast({ text: t.copiedToast, tone: "ok" });
+      } else {
+        get().pushToast({ text: t.pastedToast, tone: "ok" });
+      }
+    } catch (e) {
+      get().pushToast({ text: String(e), tone: "danger" });
+    }
+  },
+
+  async mergePasteSelected(separator) {
+    const { selectedIds, settings } = get();
+    if (selectedIds.length < 2) return;
+    const t = tFor(settings?.language ?? "zh-CN");
+    try {
+      const res = await api.mergePasteClips(selectedIds, separator, false);
+      set({ selectedIds: [] });
+      if (res.fallbackCopyOnly) {
+        get().pushToast({
+          text: t.missingAxToast,
+          tone: "warn",
+          actionLabel: t.goAuthorize,
+          onAction: () => get().openSettings("permissions"),
+        });
+      } else {
+        get().pushToast({ text: t.mergedToast(selectedIds.length), tone: "ok" });
+      }
+    } catch (e) {
+      get().pushToast({ text: String(e), tone: "danger" });
+    }
+  },
+
+  async updateClipText(id, text) {
+    const t = tFor(get().settings?.language ?? "zh-CN");
+    await api.updateClipText(id, text);
+    await get().refreshClips();
+    get().pushToast({ text: t.savedToast, tone: "ok" });
+  },
+
+  async togglePin(id) {
+    await api.togglePinClip(id);
+    await get().refreshClips();
+  },
+
+  async deleteSelected(ids) {
+    if (ids.length === 0) return;
+    const t = tFor(get().settings?.language ?? "zh-CN");
+    await api.deleteClips(ids);
+    set({ selectedIds: [] });
+    await Promise.all([get().refreshClips(), get().refreshCollections()]);
+    get().pushToast({ text: t.deletedToast(ids.length), tone: "info" });
+  },
+
+  async clearHistory(includePinned) {
+    await api.clearHistory(includePinned);
+    await Promise.all([get().refreshClips(), get().refreshCollections(), get().refreshStorageStats()]);
+  },
+
+  async createCollection(name, color) {
+    if (!name.trim()) return;
+    await api.createCollection(name.trim(), color, "folder");
+    await get().refreshCollections();
+  },
+
+  async deleteCollection(id) {
+    await api.deleteCollection(id);
+    if (get().activeCollectionId === id) {
+      set({ activeCollectionId: null });
+    }
+    await Promise.all([get().refreshCollections(), get().refreshClips()]);
+  },
+
+  async toggleClipCollection(clipId, collectionId) {
+    const clip = get().clips.find((c) => c.id === clipId);
+    if (!clip) return;
+    const next = clip.collectionIds.includes(collectionId)
+      ? clip.collectionIds.filter((id) => id !== collectionId)
+      : [...clip.collectionIds, collectionId];
+    await api.setClipCollections(clipId, next);
+    await Promise.all([get().refreshClips(), get().refreshCollections()]);
+  },
+
+  async saveSettings(next) {
+    try {
+      const saved = await api.saveSettings(next);
+      set({ settings: saved });
+      return true;
+    } catch (e) {
+      get().pushToast({ text: String(e), tone: "danger" });
+      return false;
+    }
+  },
+
+  async toggleMonitoring() {
+    const cur = get().settings?.monitoringPaused ?? false;
+    const next = await api.setMonitoringPaused(!cur);
+    const s = get().settings;
+    if (s) set({ settings: { ...s, monitoringPaused: next } });
+  },
+
+  async checkForUpdates(silent = false) {
+    set({ updateChecking: true });
+    try {
+      const info = await api.checkForUpdates();
+      set({ updateInfo: info, updateChecking: false });
+      if (info.hasUpdate && !get().settings?.suppressUpdatePrompt) {
+        if (!silent) set({ updateModalOpen: true });
+      }
+    } catch (e) {
+      set({ updateChecking: false });
+      if (!silent) {
+        get().pushToast({ text: String(e), tone: "danger" });
+      }
+    }
+  },
+
+  async startUpdateDownload() {
+    const info = get().updateInfo;
+    if (!info?.assetUrl || !info.assetName) return;
+    set({
+      updateProgress: {
+        stage: "downloading",
+        downloadedBytes: 0,
+        totalBytes: info.assetSize ?? 0,
+        percent: 0,
+        message: null,
+        savedPath: null,
+      },
+    });
+    try {
+      const savedPath = await api.downloadUpdate(info.assetUrl, info.assetName, info.sha256Url);
+      set({
+        updateProgress: {
+          stage: "done",
+          downloadedBytes: info.assetSize ?? 0,
+          totalBytes: info.assetSize ?? 0,
+          percent: 100,
+          message: null,
+          savedPath,
+        },
+      });
+    } catch (e) {
+      set({ updateProgress: null });
+      if (String(e) !== "cancelled") {
+        get().pushToast({ text: String(e), tone: "danger" });
+      }
+    }
+  },
+
+  async cancelUpdateDownload() {
+    await api.cancelUpdateDownload();
+    set({ updateProgress: null });
+  },
+
+  pushToast(toast) {
+    const id = toastSeq++;
+    set((s) => ({ toasts: [...s.toasts.slice(-2), { ...toast, id }] }));
+    window.setTimeout(() => {
+      get().dismissToast(id);
+    }, 3200);
+  },
+
+  dismissToast(id) {
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
+}));
