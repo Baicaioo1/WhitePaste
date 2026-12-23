@@ -243,6 +243,20 @@ mod platform_impl {
         Ok(dst)
     }
 
+    fn read_bundle_short_version(app_path: &Path) -> Option<String> {
+        let plist = fs::read_to_string(app_path.join("Contents/Info.plist")).ok()?;
+        let marker = "<key>CFBundleShortVersionString</key>";
+        let after_key = plist.split_once(marker)?.1;
+        let after_open = after_key.split_once("<string>")?.1;
+        let ver = after_open.split_once("</string>")?.0.trim();
+        let clean = ver.trim_start_matches(['v', 'V']);
+        if clean.is_empty() {
+            None
+        } else {
+            Some(clean.to_string())
+        }
+    }
+
     fn verify_bundle_identity_and_signature(app_path: &Path) -> Result<(), String> {
         let plist = fs::read_to_string(app_path.join("Contents/Info.plist"))
             .map_err(|e| format!("无法读取 Info.plist: {e}"))?;
@@ -393,8 +407,13 @@ mod platform_impl {
                 if r.is_ok() {
                     let _ = Command::new("/usr/bin/touch").arg(&target_path).status();
                     cleanup_stage_dir(&stage_dir);
+                    Ok(())
+                } else {
+                    // macOS App Management TCC can block direct writes despite POSIX write probe.
+                    unregister_ls_path(&new_app);
+                    apply_bundle_with_admin(&new_app, &target_path, &stage_dir)
+                        .map_err(|ae| format!("直接替换失败 ({})；{ae}", r.unwrap_err()))
                 }
-                r
             } else {
                 unregister_ls_path(&new_app);
                 apply_bundle_with_admin(&new_app, &target_path, &stage_dir)
@@ -426,6 +445,22 @@ mod platform_impl {
                 let _ = guard.set_meta("post_update_pending", "");
             }
             return Err(e);
+        }
+
+        if is_bundle {
+            let expected_ver = info.latest_version.trim().trim_start_matches(['v', 'V']);
+            if !expected_ver.is_empty() {
+                if let Some(disk_ver) = read_bundle_short_version(&target_path) {
+                    if disk_ver != expected_ver {
+                        if let Ok(guard) = db.lock() {
+                            let _ = guard.set_meta("post_update_pending", "");
+                        }
+                        return Err(format!(
+                            "磁盘应用版本校验未通过（期望 v{expected_ver}，实际 v{disk_ver}），已保留当前进程。"
+                        ));
+                    }
+                }
+            }
         }
 
         let pid = std::process::id().to_string();
@@ -516,7 +551,7 @@ mod platform_impl {
 
     fn write_and_spawn_cmd(script: &str) -> Result<(), String> {
         let bat_path =
-            std::env::temp_dir().join(format!("whitepaste-relaunch-{}.cmd", std::process::id()));
+            std::env::temp_dir().join(format!("whitepaste-relaunch-{}.cmd", uuid::Uuid::new_v4()));
         fs::write(&bat_path, script.as_bytes()).map_err(|e| e.to_string())?;
         Command::new("cmd.exe")
             .args(["/C", &bat_path.to_string_lossy()])

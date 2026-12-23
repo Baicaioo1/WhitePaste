@@ -50,6 +50,8 @@ pub fn resolve_app_paths() -> AppPaths {
 
     let blobs_dir = data_dir.join("blobs");
     let _ = fs::create_dir_all(&blobs_dir);
+    set_private_dir_perms(&data_dir);
+    set_private_dir_perms(&blobs_dir);
 
     AppPaths {
         db_path: data_dir.join("whitepaste.db"),
@@ -58,6 +60,28 @@ pub fn resolve_app_paths() -> AppPaths {
         data_dir,
         portable_mode,
     }
+}
+
+/// Restrict directory permissions to owner-only (`0700`) on Unix systems.
+pub fn set_private_dir_perms(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Restrict file permissions to owner read/write only (`0600`) on Unix systems.
+pub fn set_private_file_perms(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Write bytes via `<target>.wppart`, fsync, and atomic rename with retry backoff
@@ -81,6 +105,7 @@ pub fn atomic_write(target: &Path, data: &[u8]) -> std::io::Result<()> {
             .truncate(true)
             .write(true)
             .open(&tmp_path)?;
+        set_private_file_perms(&tmp_path);
         file.write_all(data)?;
         file.sync_all()?;
     }
@@ -121,6 +146,24 @@ mod tests {
         atomic_write(&target, b"second-updated").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "second-updated");
         assert!(!dir.join("settings.json.wppart").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_perms_applied_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("whitepaste-perms-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        set_private_dir_perms(&dir);
+        let target = dir.join("secret.json");
+        atomic_write(&target, b"{}").unwrap();
+
+        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let file_mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
 
         let _ = fs::remove_dir_all(&dir);
     }
