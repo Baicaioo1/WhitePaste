@@ -6,12 +6,71 @@ use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 
 pub const GITHUB_REPO: &str = "Baicaioo1/WhitePaste";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const RATE_LIMIT_DEFAULT_COOLDOWN_SECS: i64 = 600;
+static API_RATE_LIMIT_UNTIL: AtomicI64 = AtomicI64::new(0);
+
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn unescape_html_entities(input: &str) -> String {
+    input
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+}
+
+pub fn parse_atom_release_notes(atom_xml: &str, tag: &str) -> Option<String> {
+    let want_tag = tag.trim();
+    if want_tag.is_empty() {
+        return None;
+    }
+    let want_ver = want_tag.trim_start_matches(['v', 'V']);
+    let entry_re = Regex::new(r"(?is)<entry>(.*?)</entry>").ok()?;
+    let content_re = Regex::new(r"(?is)<content[^>]*>(.*?)</content>").ok()?;
+    let tag_re = Regex::new(r"<[^>]+>").ok()?;
+    let blank_re = Regex::new(r"\n{3,}").ok()?;
+    let block_end_re = Regex::new(r"(?i)</?(?:p|li|br|h[1-6]|div)\b[^>]*>").ok()?;
+
+    let needle_tag = format!("/{want_tag}").to_lowercase();
+    let needle_ver = format!("/v{want_ver}").to_lowercase();
+
+    for caps in entry_re.captures_iter(atom_xml) {
+        let entry = caps.get(1)?.as_str();
+        let lower_entry = entry.to_lowercase();
+        let matched = lower_entry.contains(&format!("{needle_tag}</id>"))
+            || lower_entry.contains(&format!("{needle_tag}\""))
+            || lower_entry.contains(&format!("{needle_ver}</id>"))
+            || lower_entry.contains(&format!("{needle_ver}\""));
+        if !matched {
+            continue;
+        }
+        let raw_content = content_re.captures(entry)?.get(1)?.as_str();
+        let decoded = unescape_html_entities(raw_content);
+        let extracted = extract_clean_release_notes(&decoded);
+        let with_breaks = block_end_re.replace_all(&extracted, "\n");
+        let stripped = tag_re.replace_all(&with_breaks, "");
+        let unescaped = unescape_html_entities(&stripped);
+        let cleaned = blank_re.replace_all(unescaped.trim(), "\n\n").to_string();
+        if !cleaned.is_empty() {
+            return Some(cleaned);
+        }
+    }
+    None
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct MatchedAssets {
@@ -215,53 +274,67 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
         .build()
         .map_err(|e| e.to_string())?;
 
-    let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    if let Ok(resp) = client
-        .get(&api_url)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(json) = resp.json::<Value>().await {
-                let tag = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-                if !tag.is_empty() {
-                    let ver = tag.trim_start_matches(['v', 'V']).to_string();
-                    let body = json.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                    let notes = extract_clean_release_notes(body);
-                    let release_url = json
-                        .get("html_url")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| {
-                            format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}")
+    let now = unix_now_secs();
+    if now >= API_RATE_LIMIT_UNTIL.load(Ordering::Relaxed) {
+        let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+        if let Ok(resp) = client
+            .get(&api_url)
+            .timeout(std::time::Duration::from_secs(5))
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            let status = resp.status();
+            if status.as_u16() == 403 || status.as_u16() == 429 {
+                let reset = resp
+                    .headers()
+                    .get("x-ratelimit-reset")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .filter(|&ts| ts > now)
+                    .unwrap_or(now + RATE_LIMIT_DEFAULT_COOLDOWN_SECS);
+                API_RATE_LIMIT_UNTIL.store(reset, Ordering::Relaxed);
+            } else if status.is_success() {
+                if let Ok(json) = resp.json::<Value>().await {
+                    let tag = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+                    if !tag.is_empty() {
+                        let ver = tag.trim_start_matches(['v', 'V']).to_string();
+                        let body = json.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                        let notes = extract_clean_release_notes(body);
+                        let release_url = json
+                            .get("html_url")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| {
+                                format!("https://github.com/{GITHUB_REPO}/releases/tag/{tag}")
+                            });
+                        let assets = json
+                            .get("assets")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        let matched = pick_matching_asset_for_os(&assets, std::env::consts::OS);
+                        return Ok(UpdateInfo {
+                            current_version: CURRENT_VERSION.to_string(),
+                            latest_version: ver.clone(),
+                            has_update: is_newer_version(&ver, CURRENT_VERSION),
+                            release_url,
+                            notes,
+                            asset_name: matched.asset_name,
+                            asset_url: matched.asset_url,
+                            asset_size: matched.asset_size,
+                            portable_asset_name: matched.portable_asset_name,
+                            portable_asset_url: matched.portable_asset_url,
+                            sha256_url: matched.sha256_url,
+                            source: "github_api".to_string(),
                         });
-                    let assets = json
-                        .get("assets")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    let matched = pick_matching_asset_for_os(&assets, std::env::consts::OS);
-                    return Ok(UpdateInfo {
-                        current_version: CURRENT_VERSION.to_string(),
-                        latest_version: ver.clone(),
-                        has_update: is_newer_version(&ver, CURRENT_VERSION),
-                        release_url,
-                        notes,
-                        asset_name: matched.asset_name,
-                        asset_url: matched.asset_url,
-                        asset_size: matched.asset_size,
-                        portable_asset_name: matched.portable_asset_name,
-                        portable_asset_url: matched.portable_asset_url,
-                        sha256_url: matched.sha256_url,
-                        source: "github_api".to_string(),
-                    });
+                    }
                 }
             }
         }
     }
 
-    // Fallback: GitHub web redirect (immune to REST API anonymous rate limits)
+    // Fallback: GitHub web redirect + releases.atom (immune to REST API anonymous rate limits)
     let web_url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
     let resp = client
         .get(&web_url)
@@ -287,7 +360,23 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
         });
     }
     let html = resp.text().await.unwrap_or_default();
-    Ok(parse_html_release_fallback(&html, &tag))
+    let mut info = parse_html_release_fallback(&html, &tag);
+    let atom_url = format!("https://github.com/{GITHUB_REPO}/releases.atom");
+    if let Ok(atom_resp) = client
+        .get(&atom_url)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+    {
+        if atom_resp.status().is_success() {
+            if let Ok(atom_xml) = atom_resp.text().await {
+                if let Some(atom_notes) = parse_atom_release_notes(&atom_xml, &tag) {
+                    info.notes = atom_notes;
+                }
+            }
+        }
+    }
+    Ok(info)
 }
 
 pub fn parse_sha256_manifest(sums_txt: &str, target_name: &str) -> Option<String> {
@@ -604,5 +693,20 @@ mod tests {
         ))
         .unwrap_err();
         assert!(bad_url.contains("不受信任"));
+    }
+
+    #[test]
+    fn parses_atom_release_notes() {
+        let atom = r#"
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.2.3</id>
+    <link rel="alternate" type="text/html" href="https://github.com/Baicaioo1/WhitePaste/releases/tag/v1.2.3"/>
+    <content type="html">&lt;p&gt;header&lt;/p&gt;&lt;!-- WHITEPASTE_CHANGELOG_START --&gt;&lt;ul&gt;&lt;li&gt;修复 &amp;amp; 优化&lt;/li&gt;&lt;/ul&gt;&lt;!-- WHITEPASTE_CHANGELOG_END --&gt;</content>
+  </entry>
+</feed>"#;
+        let notes = parse_atom_release_notes(atom, "v1.2.3").unwrap();
+        assert_eq!(notes, "修复 & 优化");
+        assert!(parse_atom_release_notes(atom, "v9.9.9").is_none());
     }
 }

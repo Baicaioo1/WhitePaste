@@ -52,6 +52,7 @@ pub fn resolve_app_paths() -> AppPaths {
     let _ = fs::create_dir_all(&blobs_dir);
     set_private_dir_perms(&data_dir);
     set_private_dir_perms(&blobs_dir);
+    exclude_from_backup(&data_dir);
 
     AppPaths {
         db_path: data_dir.join("whitepaste.db"),
@@ -60,6 +61,18 @@ pub fn resolve_app_paths() -> AppPaths {
         data_dir,
         portable_mode,
     }
+}
+
+/// Exclude the clipboard data directory from macOS Time Machine backups.
+pub fn exclude_from_backup(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/tmutil")
+            .args(["addexclusion", &path.to_string_lossy()])
+            .status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
 }
 
 /// Restrict directory permissions to owner-only (`0700`) on Unix systems.
