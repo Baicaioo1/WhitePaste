@@ -317,6 +317,28 @@ pub fn parse_sha256_manifest(sums_txt: &str, target_name: &str) -> Option<String
     None
 }
 
+pub fn is_trusted_download_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    match parsed.host_str().map(|h| h.to_lowercase()) {
+        Some(host) if host == "github.com" => parsed
+            .path()
+            .to_lowercase()
+            .starts_with(&format!("/{}/", GITHUB_REPO.to_lowercase())),
+        Some(host)
+            if host == "objects.githubusercontent.com"
+                || host == "release-assets.githubusercontent.com" =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
 pub async fn download_to_path_verified(
     asset_url: &str,
     asset_name: &str,
@@ -325,6 +347,17 @@ pub async fn download_to_path_verified(
     cancel_flag: Arc<AtomicBool>,
     on_progress: &(dyn Fn(UpdateProgressPayload) + Send + Sync),
 ) -> Result<PathBuf, String> {
+    if !is_trusted_download_url(asset_url) {
+        return Err("更新下载地址不受信任，已中止下载。".to_string());
+    }
+    let sums_url = sha256_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少官方 SHA256SUMS.txt 校验地址，已中止自动更新。".to_string())?;
+    if !is_trusted_download_url(sums_url) {
+        return Err("SHA-256 校验地址不受信任，已中止自动更新。".to_string());
+    }
+
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -336,6 +369,32 @@ pub async fn download_to_path_verified(
         .user_agent("WhitePaste-Updater/1.0")
         .build()
         .map_err(|e| e.to_string())?;
+
+    on_progress(UpdateProgressPayload {
+        stage: "verifying".to_string(),
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        percent: 2.0,
+        message: Some("正在获取官方 SHA-256 校验清单...".to_string()),
+        saved_path: None,
+    });
+    let sums_resp = client
+        .get(sums_url)
+        .send()
+        .await
+        .map_err(|e| format!("获取 SHA256SUMS.txt 失败，已中止更新: {e}"))?;
+    if !sums_resp.status().is_success() {
+        return Err(format!(
+            "获取 SHA256SUMS.txt 失败 (HTTP {})，已中止更新。",
+            sums_resp.status()
+        ));
+    }
+    let sums_txt = sums_resp
+        .text()
+        .await
+        .map_err(|e| format!("读取 SHA256SUMS.txt 失败，已中止更新: {e}"))?;
+    let expected = parse_sha256_manifest(&sums_txt, asset_name)
+        .ok_or_else(|| format!("SHA256SUMS.txt 中未找到 {asset_name} 的校验值，已中止更新。"))?;
 
     let resp = client
         .get(asset_url)
@@ -380,25 +439,17 @@ pub async fn download_to_path_verified(
     drop(file);
 
     let actual_hex = hex::encode(hasher.finalize());
-    if let Some(sums_url) = sha256_url {
-        on_progress(UpdateProgressPayload {
-            stage: "verifying".to_string(),
-            downloaded_bytes: downloaded,
-            total_bytes: total,
-            percent: 86.0,
-            message: Some("正在校验 SHA-256...".to_string()),
-            saved_path: None,
-        });
-        if let Ok(resp) = client.get(sums_url).send().await {
-            if let Ok(sums_txt) = resp.text().await {
-                if let Some(expected) = parse_sha256_manifest(&sums_txt, asset_name) {
-                    if expected != actual_hex {
-                        let _ = tokio::fs::remove_file(&part).await;
-                        return Err("SHA-256 校验不匹配，已删除下载文件。".to_string());
-                    }
-                }
-            }
-        }
+    on_progress(UpdateProgressPayload {
+        stage: "verifying".to_string(),
+        downloaded_bytes: downloaded,
+        total_bytes: total,
+        percent: 86.0,
+        message: Some("正在校验 SHA-256...".to_string()),
+        saved_path: None,
+    });
+    if expected != actual_hex {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err("SHA-256 校验不匹配，已删除下载文件。".to_string());
     }
 
     tokio::fs::rename(&part, dest)
@@ -506,5 +557,52 @@ mod tests {
             Some(hex)
         );
         assert_eq!(parse_sha256_manifest(&manifest, "other.dmg"), None);
+    }
+
+    #[test]
+    fn enforces_trusted_github_download_urls() {
+        assert!(is_trusted_download_url(
+            "https://github.com/Baicaioo1/WhitePaste/releases/download/v1.0.0/SHA256SUMS.txt"
+        ));
+        assert!(is_trusted_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/123"
+        ));
+        assert!(is_trusted_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123"
+        ));
+        assert!(!is_trusted_download_url(
+            "http://github.com/Baicaioo1/WhitePaste/releases/download/v1.0.0/a.dmg"
+        ));
+        assert!(!is_trusted_download_url(
+            "https://github.com/OtherUser/OtherRepo/releases/download/v1.0.0/a.dmg"
+        ));
+        assert!(!is_trusted_download_url("https://evil.example.com/a.dmg"));
+    }
+
+    #[test]
+    fn download_fails_closed_without_trusted_checksum() {
+        let dest = std::env::temp_dir().join(format!("whitepaste-fc-{}", uuid::Uuid::new_v4()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let err = tauri::async_runtime::block_on(download_to_path_verified(
+            "https://github.com/Baicaioo1/WhitePaste/releases/download/v1.0.0/WhitePaste-v1.0.0-macos.dmg",
+            "WhitePaste-v1.0.0-macos.dmg",
+            &dest,
+            None,
+            cancel.clone(),
+            &|_| {},
+        ))
+        .unwrap_err();
+        assert!(err.contains("SHA256SUMS"));
+
+        let bad_url = tauri::async_runtime::block_on(download_to_path_verified(
+            "https://evil.example.com/WhitePaste.dmg",
+            "WhitePaste.dmg",
+            &dest,
+            Some("https://github.com/Baicaioo1/WhitePaste/releases/download/v1.0.0/SHA256SUMS.txt"),
+            cancel,
+            &|_| {},
+        ))
+        .unwrap_err();
+        assert!(bad_url.contains("不受信任"));
     }
 }

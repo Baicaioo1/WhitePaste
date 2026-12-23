@@ -3,7 +3,7 @@ use crate::models::{
     NewClip,
 };
 use crate::storage::blobs::{gc_orphan_blobs, total_blob_bytes};
-use crate::storage::paths::atomic_write;
+use crate::storage::paths::{atomic_write, set_private_dir_perms, set_private_file_perms};
 use chrono::Utc;
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use std::collections::HashSet;
@@ -21,10 +21,13 @@ impl Database {
     pub fn open(db_path: &Path, blobs_dir: &Path) -> Result<Self, String> {
         if let Some(parent) = db_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            set_private_dir_perms(parent);
         }
         fs::create_dir_all(blobs_dir).map_err(|e| e.to_string())?;
+        set_private_dir_perms(blobs_dir);
 
         let conn = Connection::open(db_path).map_err(|e| format!("open sqlite failed: {e}"))?;
+        set_private_file_perms(db_path);
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| e.to_string())?;
         conn.pragma_update(None, "synchronous", "NORMAL")
