@@ -28,7 +28,34 @@ fi
 mkdir -p dist
 DMG_OUT="dist/WhitePaste-v${VERSION}-macos.dmg"
 cp -f "$DMG_SRC" "$DMG_OUT"
-(cd dist && shasum -a 256 "$(basename "$DMG_OUT")" > SHA256SUMS.txt)
+
+TMP_SUMS="$(mktemp -d)"
+trap 'rm -rf "$TMP_SUMS"' EXIT
+if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  gh release download "$TAG" -p SHA256SUMS.txt --repo "$REPO" -D "$TMP_SUMS" >/dev/null 2>&1 || true
+fi
+(cd dist && shasum -a 256 "$(basename "$DMG_OUT")" > "$TMP_SUMS/new.txt")
+python3 - "$TMP_SUMS/SHA256SUMS.txt" "$TMP_SUMS/new.txt" "dist/SHA256SUMS.txt" << 'PYEOF'
+import pathlib, sys
+entries = {}
+for p in sys.argv[1:3]:
+    fp = pathlib.Path(p)
+    if not fp.is_file():
+        continue
+    for raw in fp.read_text(encoding="utf-8", errors="ignore").splitlines():
+        parts = raw.strip().split(None, 1)
+        if len(parts) == 2 and len(parts[0]) == 64:
+            name = parts[1].lstrip("*").strip()
+            if name and name != "SHA256SUMS.txt":
+                entries[name] = parts[0].lower()
+pathlib.Path(sys.argv[3]).write_text(
+    "\n".join(f"{entries[k]}  {k}" for k in sorted(entries)) + "\n",
+    encoding="utf-8",
+)
+PYEOF
+rm -rf "$TMP_SUMS"
+trap - EXIT
+cat dist/SHA256SUMS.txt
 
 # Unregister and remove the intermediate bundle so Spotlight/LaunchServices never lists a duplicate app.
 BUNDLE_APP="src-tauri/target/release/bundle/macos/WhitePaste.app"
