@@ -46,7 +46,7 @@ regex = "1"
 tauri-plugin-liquid-glass = "0.1"
 window-vibrancy = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSDictionary"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSDictionary", "NSUserDefaults", "NSArray"] }
 objc2-app-kit = { version = "0.3", features = [
     "NSWorkspace",
     "NSRunningApplication",

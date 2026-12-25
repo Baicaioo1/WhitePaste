@@ -138,9 +138,42 @@ export interface UpdateInfo {
   source: string;
 }
 
+export interface ReadyPkgInfo {
+  version: string;
+  filename: string;
+  path: string;
+  size: number;
+  sha256: string;
+  reusedCache: boolean;
+  installerLaunched: boolean;
+}
+
+export interface CachedPkgFile {
+  filename: string;
+  path: string;
+  version: string;
+  size: number;
+}
+
+export interface PkgCleanupState {
+  cacheDir: string;
+  files: CachedPkgFile[];
+  totalBytes: number;
+  shouldAutoPrompt: boolean;
+  upgradedFromPending: boolean;
+  cleanedTempCount: number;
+}
+
+export interface DeletePkgResult {
+  deletedCount: number;
+  freedBytes: number;
+  deletedFiles: string[];
+}
+
 export interface UpdateInstallResult {
   relaunching: boolean;
   fallbackManualPath: string | null;
+  readyPkg: ReadyPkgInfo | null;
   message: string;
 }
 

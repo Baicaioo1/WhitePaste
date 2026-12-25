@@ -201,11 +201,18 @@ pub fn run() {
                 *slot = shutdown;
             }
 
-            // Check TCC permissions after event loop setup so macOS doesn't return stale pre-init values.
+            // Check TCC permissions and obsolete cached .pkg cleanup after event loop setup.
             let perm_app = app.handle().clone();
             let perm_db = db_arc;
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(350));
+                let cache_dir = updater::pkg_cache::updates_cache_dir();
+                let prefs = updater::pkg_cache::DefaultUpgradePrefs;
+                let cleanup = updater::pkg_cache::inspect_and_cleanup_on_launch(
+                    &cache_dir,
+                    updater::CURRENT_VERSION,
+                    &prefs,
+                );
                 let status = platform::query_permissions(&perm_db);
                 if status.should_auto_guide {
                     if let Some(win) = perm_app.get_webview_window("main") {
@@ -213,6 +220,13 @@ pub fn run() {
                         let _ = win.set_focus();
                     }
                     let _ = perm_app.emit("app:permission-guide", &status);
+                }
+                if cleanup.should_auto_prompt {
+                    if let Some(win) = perm_app.get_webview_window("main") {
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                    let _ = perm_app.emit("app:pkg-cleanup-prompt", &cleanup);
                 }
             });
 
@@ -253,6 +267,13 @@ pub fn run() {
             commands::download_update,
             commands::cancel_update_download,
             commands::open_downloaded_update,
+            commands::inspect_update_cache_cleanup,
+            commands::open_pkg_installer,
+            commands::reveal_update_file,
+            commands::delete_ready_update_pkg,
+            commands::delete_obsolete_update_pkgs,
+            commands::ignore_obsolete_update_pkgs,
+            commands::quit_for_installer,
             commands::get_app_info,
         ])
         .run(tauri::generate_context!())

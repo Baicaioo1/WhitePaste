@@ -10,6 +10,8 @@ import type {
   Collection,
   DockMode,
   PermissionStatus,
+  PkgCleanupState,
+  ReadyPkgInfo,
   StorageStats,
   UpdateInfo,
   UpdateProgressPayload,
@@ -56,6 +58,11 @@ interface AppStore {
   updateInfo: UpdateInfo | null;
   updateChecking: boolean;
   updateProgress: UpdateProgressPayload | null;
+  readyPkg: ReadyPkgInfo | null;
+  readyDeletedNotice: string | null;
+  pkgCleanup: PkgCleanupState | null;
+  cleanupFreedNotice: string | null;
+  cleanupDismissed: boolean;
   toasts: ToastMessage[];
 
   init: () => Promise<void>;
@@ -99,8 +106,15 @@ interface AppStore {
   saveSettings: (next: AppSettings) => Promise<boolean>;
   toggleMonitoring: () => Promise<void>;
   checkForUpdates: (silent?: boolean) => Promise<void>;
+  refreshPkgCleanup: (autoOpenIfNeeded?: boolean) => Promise<void>;
   startUpdateDownload: () => Promise<void>;
   cancelUpdateDownload: () => Promise<void>;
+  openReadyInstaller: () => Promise<void>;
+  revealUpdatePath: (path: string) => Promise<void>;
+  deleteReadyPkg: () => Promise<void>;
+  deleteObsoletePkgs: () => Promise<void>;
+  keepObsoletePkgs: () => Promise<void>;
+  quitForInstaller: () => Promise<void>;
   pushToast: (toast: Omit<ToastMessage, "id">) => void;
   dismissToast: (id: number) => void;
 }
@@ -149,6 +163,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
   updateInfo: null,
   updateChecking: false,
   updateProgress: null,
+  readyPkg: null,
+  readyDeletedNotice: null,
+  pkgCleanup: null,
+  cleanupFreedNotice: null,
+  cleanupDismissed: false,
   toasts: [],
 
   async init() {
@@ -451,12 +470,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   async checkForUpdates(silent = false) {
-    set({ updateChecking: true });
+    set({ updateChecking: true, readyDeletedNotice: null });
     try {
       const info = await api.checkForUpdates();
       set({ updateInfo: info, updateChecking: false });
-      if (info.hasUpdate && !get().settings?.suppressUpdatePrompt) {
-        if (!silent) set({ updateModalOpen: true });
+      if (info.hasUpdate) {
+        if (!silent && !get().settings?.suppressUpdatePrompt) {
+          set({ updateModalOpen: true });
+        }
+      } else if (!silent) {
+        await get().refreshPkgCleanup(false);
+        const cleanup = get().pkgCleanup;
+        if (cleanup && cleanup.files.length > 0) {
+          set({ cleanupDismissed: false, cleanupFreedNotice: null, updateModalOpen: true });
+        }
       }
     } catch (e) {
       set({ updateChecking: false });
@@ -466,10 +493,42 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
 
+  async refreshPkgCleanup(autoOpenIfNeeded = false) {
+    try {
+      const state = await api.inspectUpdateCacheCleanup();
+      set({ pkgCleanup: state });
+      if (autoOpenIfNeeded && state.shouldAutoPrompt && state.files.length > 0) {
+        const curVersion = get().appInfo?.version ?? "1.0.0";
+        if (!get().updateInfo) {
+          set({
+            updateInfo: {
+              currentVersion: curVersion,
+              latestVersion: curVersion,
+              hasUpdate: false,
+              releaseUrl: "https://github.com/Baicaioo1/WhitePaste/releases",
+              notes: "",
+              assetName: null,
+              assetUrl: null,
+              assetSize: null,
+              portableAssetName: null,
+              portableAssetUrl: null,
+              sha256Url: null,
+              source: "local_cache",
+            },
+          });
+        }
+        set({ cleanupDismissed: false, cleanupFreedNotice: null, updateModalOpen: true });
+      }
+    } catch {
+      // Ignore transient cache inspection errors
+    }
+  },
+
   async startUpdateDownload() {
     const info = get().updateInfo;
     if (!info?.assetUrl && !info?.portableAssetUrl) return;
     set({
+      readyDeletedNotice: null,
       updateProgress: {
         stage: "downloading",
         downloadedBytes: 0,
@@ -481,22 +540,112 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
     try {
       const res = await api.installUpdateAndRelaunch(info);
-      set({
-        updateProgress: {
-          stage: "done",
-          downloadedBytes: info.assetSize ?? 0,
-          totalBytes: info.assetSize ?? 0,
-          percent: 100,
-          message: res.message,
-          savedPath: res.fallbackManualPath,
-        },
-      });
+      if (res.readyPkg) {
+        set({
+          readyPkg: res.readyPkg,
+          updateProgress: {
+            stage: "ready",
+            downloadedBytes: res.readyPkg.size,
+            totalBytes: res.readyPkg.size,
+            percent: 100,
+            message: res.message,
+            savedPath: res.readyPkg.path,
+          },
+        });
+      } else {
+        set({
+          updateProgress: {
+            stage: "done",
+            downloadedBytes: info.assetSize ?? 0,
+            totalBytes: info.assetSize ?? 0,
+            percent: 100,
+            message: res.message,
+            savedPath: res.fallbackManualPath,
+          },
+        });
+      }
     } catch (e) {
       set({ updateProgress: null });
       if (String(e) !== "cancelled") {
         get().pushToast({ text: String(e), tone: "danger" });
       }
     }
+  },
+
+  async openReadyInstaller() {
+    const pkg = get().readyPkg;
+    if (!pkg) return;
+    try {
+      await api.openPkgInstaller(pkg.path);
+    } catch (e) {
+      get().pushToast({ text: String(e), tone: "danger" });
+    }
+  },
+
+  async revealUpdatePath(path) {
+    try {
+      await api.revealUpdateFile(path);
+    } catch (e) {
+      get().pushToast({ text: String(e), tone: "danger" });
+    }
+  },
+
+  async deleteReadyPkg() {
+    const pkg = get().readyPkg;
+    if (!pkg) return;
+    const t = tFor(get().settings?.language ?? "zh-CN");
+    try {
+      const res = await api.deleteReadyUpdatePkg(pkg.filename);
+      const mb = res.freedBytes > 0 ? `${Math.max(0.1, res.freedBytes / (1024 * 1024)).toFixed(1)} MB` : "0.0 MB";
+      set({
+        readyPkg: null,
+        updateProgress: null,
+        readyDeletedNotice: t.pkgDeletedNotice(mb),
+      });
+    } catch (e) {
+      get().pushToast({ text: String(e), tone: "danger" });
+    }
+  },
+
+  async deleteObsoletePkgs() {
+    const t = tFor(get().settings?.language ?? "zh-CN");
+    try {
+      const res = await api.deleteObsoleteUpdatePkgs();
+      const mb = res.freedBytes > 0 ? `${Math.max(0.1, res.freedBytes / (1024 * 1024)).toFixed(1)} MB` : "0.0 MB";
+      const cur = get().pkgCleanup;
+      set({
+        pkgCleanup: cur
+          ? { ...cur, files: [], totalBytes: 0, shouldAutoPrompt: false }
+          : null,
+        cleanupFreedNotice: t.cleanupPromptFreed(mb),
+      });
+    } catch (e) {
+      get().pushToast({ text: String(e), tone: "danger" });
+    }
+  },
+
+  async keepObsoletePkgs() {
+    try {
+      await api.ignoreObsoleteUpdatePkgs();
+      const cur = get().pkgCleanup;
+      set({
+        cleanupDismissed: true,
+        pkgCleanup: cur ? { ...cur, shouldAutoPrompt: false } : null,
+      });
+    } catch (e) {
+      get().pushToast({ text: String(e), tone: "danger" });
+    }
+  },
+
+  async quitForInstaller() {
+    // Close all modals and auxiliary views first so macOS Installer replaces cleanly.
+    set({
+      quickLookOpen: false,
+      settingsOpen: false,
+      updateModalOpen: false,
+      permissionGuideOpen: false,
+    });
+    await api.quitForInstaller();
   },
 
   async cancelUpdateDownload() {

@@ -21,3 +21,8 @@
 - **升级后权限重置与分步引导向导**：
   - 修复 TCC 权限检查在未授权时覆盖旧指纹导致升级失效状态丢失的问题；原位更新前写入 `post_update_pending`，重启后若辅助功能未激活则自动弹出 `PermissionGuideModal`。
   - 提供清晰 3 步引导：一键 `tccutil reset Accessibility` 清除失效旧记录并重新打开系统设置（若系统拦截则内联给出点「-」移除说明）、1.5s 实时轮询检测授权状态、以及单实例安全「我已开启，立即重启」。
+- **macOS 专属缓存 `.pkg` 更新、原生安装器与双入口清理**：
+  - `.pkg` 下载严格限定于 `~/Library/Caches/com.baicai.whitepaste/Updates/`，不再写入或扫描 `~/Downloads`，避免触发 macOS 文件夹隐私弹窗。
+  - 先写 `.part` 临时文件并校验文件大小、`xar!` 文件头与 SHA-256（远端提供时），原子重命名后写 `cache_meta.json`；重复下载同版本时通过完整校验即直接复用。
+  - 校验通过后执行 `xattr -d com.apple.quarantine`、写入 `NSUserDefaults` 待完成升级标记，并直接调用系统原生 `/System/Library/CoreServices/Installer.app`（不再做应用内静默替换或提权自重启脚本）；「安装包已就绪」弹窗提供打开安装器、访达显示、删除安装包与退出当前应用四个操作。
+  - 提供两个删除入口：就绪页立即删除，以及升级重启/手动检查“已是最新”时的顶部橙色提示卡片（支持「删除安装包」「在访达中显示」「暂保留」并记入 `UserDefaults` 忽略名单，下次升级新版本自动重置）。

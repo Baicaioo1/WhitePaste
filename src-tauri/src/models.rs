@@ -247,9 +247,50 @@ pub struct UpdateInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ReadyPkgInfo {
+    pub version: String,
+    pub filename: String,
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+    pub reused_cache: bool,
+    pub installer_launched: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedPkgFile {
+    pub filename: String,
+    pub path: String,
+    pub version: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PkgCleanupState {
+    pub cache_dir: String,
+    pub files: Vec<CachedPkgFile>,
+    pub total_bytes: u64,
+    pub should_auto_prompt: bool,
+    pub upgraded_from_pending: bool,
+    pub cleaned_temp_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletePkgResult {
+    pub deleted_count: usize,
+    pub freed_bytes: u64,
+    pub deleted_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateInstallResult {
     pub relaunching: bool,
     pub fallback_manual_path: Option<String>,
+    pub ready_pkg: Option<ReadyPkgInfo>,
     pub message: String,
 }
 

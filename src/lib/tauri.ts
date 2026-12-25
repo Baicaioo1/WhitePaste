@@ -6,9 +6,11 @@ import type {
   ClipListQuery,
   ClipListResponse,
   Collection,
+  DeletePkgResult,
   DockMode,
   PasteResult,
   PermissionStatus,
+  PkgCleanupState,
   StorageStats,
   UpdateInfo,
   UpdateInstallResult,
@@ -541,6 +543,26 @@ export const api = {
 
   async checkForUpdates(): Promise<UpdateInfo> {
     if (isTauri) return call<UpdateInfo>("check_for_updates");
+    const mode =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("update")
+        : null;
+    if (mode === "ready") {
+      return {
+        currentVersion: "1.0.0",
+        latestVersion: "1.1.0",
+        hasUpdate: true,
+        releaseUrl: "https://github.com/Baicaioo1/WhitePaste/releases/tag/v1.1.0",
+        notes: "- 升级专属更新缓存与系统原生 .pkg 安装器\n- 新增双入口安装包清理与暂保留防打扰策略",
+        assetName: "WhitePaste-v1.1.0-macos.pkg",
+        assetUrl: "https://github.com/Baicaioo1/WhitePaste/releases/download/v1.1.0/WhitePaste-v1.1.0-macos.pkg",
+        assetSize: 4_928_307,
+        portableAssetName: null,
+        portableAssetUrl: null,
+        sha256Url: null,
+        source: "mock",
+      };
+    }
     return {
       currentVersion: "1.0.0",
       latestVersion: "1.0.0",
@@ -559,11 +581,81 @@ export const api = {
 
   async installUpdateAndRelaunch(info: UpdateInfo): Promise<UpdateInstallResult> {
     if (isTauri) return call<UpdateInstallResult>("install_update_and_relaunch", { info });
+    const filename = info.assetName || `WhitePaste-v${info.latestVersion}-macos.pkg`;
     return {
-      relaunching: true,
-      fallbackManualPath: null,
-      message: "预览模式：将原位替换并单实例重启。",
+      relaunching: false,
+      fallbackManualPath: `~/Library/Caches/com.baicai.whitepaste/Updates/${filename}`,
+      readyPkg: {
+        version: info.latestVersion,
+        filename,
+        path: `~/Library/Caches/com.baicai.whitepaste/Updates/${filename}`,
+        size: info.assetSize ?? 4_928_307,
+        sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        reusedCache: false,
+        installerLaunched: true,
+      },
+      message: "安装包已就绪并已打开系统安装器",
     };
+  },
+
+  async inspectUpdateCacheCleanup(): Promise<PkgCleanupState> {
+    if (isTauri) return call<PkgCleanupState>("inspect_update_cache_cleanup");
+    const mode =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("update")
+        : null;
+    if (mode === "cleanup") {
+      return {
+        cacheDir: "~/Library/Caches/com.baicai.whitepaste/Updates",
+        files: [
+          {
+            filename: "WhitePaste-v1.0.0-macos.pkg",
+            path: "~/Library/Caches/com.baicai.whitepaste/Updates/WhitePaste-v1.0.0-macos.pkg",
+            version: "1.0.0",
+            size: 4_928_307,
+          },
+        ],
+        totalBytes: 4_928_307,
+        shouldAutoPrompt: true,
+        upgradedFromPending: true,
+        cleanedTempCount: 1,
+      };
+    }
+    return {
+      cacheDir: "~/Library/Caches/com.baicai.whitepaste/Updates",
+      files: [],
+      totalBytes: 0,
+      shouldAutoPrompt: false,
+      upgradedFromPending: false,
+      cleanedTempCount: 0,
+    };
+  },
+
+  async openPkgInstaller(path: string): Promise<void> {
+    if (isTauri) return call<void>("open_pkg_installer", { path });
+  },
+
+  async revealUpdateFile(path: string): Promise<void> {
+    if (isTauri) return call<void>("reveal_update_file", { path });
+  },
+
+  async deleteReadyUpdatePkg(filename: string): Promise<DeletePkgResult> {
+    if (isTauri) return call<DeletePkgResult>("delete_ready_update_pkg", { filename });
+    return { deletedCount: 1, freedBytes: 4_928_307, deletedFiles: [filename] };
+  },
+
+  async deleteObsoleteUpdatePkgs(): Promise<DeletePkgResult> {
+    if (isTauri) return call<DeletePkgResult>("delete_obsolete_update_pkgs");
+    return { deletedCount: 1, freedBytes: 4_928_307, deletedFiles: ["WhitePaste-v1.0.0-macos.pkg"] };
+  },
+
+  async ignoreObsoleteUpdatePkgs(): Promise<string[]> {
+    if (isTauri) return call<string[]>("ignore_obsolete_update_pkgs");
+    return ["WhitePaste-v1.0.0-macos.pkg"];
+  },
+
+  async quitForInstaller(): Promise<void> {
+    if (isTauri) return call<void>("quit_for_installer");
   },
 
   async downloadUpdate(assetUrl: string, assetName: string, sha256Url: string | null): Promise<string> {

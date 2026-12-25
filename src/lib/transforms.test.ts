@@ -3,6 +3,7 @@ import {
   applyTextTransform,
   extractDomain,
   formatBytes,
+  formatMB,
   mergeClipsText,
   formatShortcutLabel,
 } from "./transforms";
@@ -35,6 +36,9 @@ describe("transforms", () => {
     expect(extractDomain("not a url")).toBeNull();
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatMB(0)).toBe("0.0 MB");
+    expect(formatMB(1024)).toBe("0.1 MB");
+    expect(formatMB(4_928_307)).toBe("4.7 MB");
     expect(mergeClipsText(["alpha", "", "beta"], " | ")).toBe("alpha | beta");
     expect(formatShortcutLabel("CommandOrControl+Shift+V", true)).toBe("⌘ ⇧ V");
     expect(formatShortcutLabel("CommandOrControl+Shift+V", false)).toBe("Ctrl + Shift + V");

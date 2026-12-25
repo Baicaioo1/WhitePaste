@@ -45,4 +45,57 @@ describe("useAppStore", () => {
     await useAppStore.getState().dismissPermissionGuide();
     expect(useAppStore.getState().permissionGuideOpen).toBe(false);
   });
+
+  it("handles ready pkg deletion, obsolete cleanup, keep-for-now, and quit modal teardown", async () => {
+    useAppStore.setState({
+      readyPkg: {
+        version: "1.1.0",
+        filename: "WhitePaste-v1.1.0-macos.pkg",
+        path: "~/Library/Caches/com.baicai.whitepaste/Updates/WhitePaste-v1.1.0-macos.pkg",
+        size: 4_928_307,
+        sha256: "abcdef",
+        reusedCache: false,
+        installerLaunched: true,
+      },
+      readyDeletedNotice: null,
+      pkgCleanup: {
+        cacheDir: "~/Library/Caches/com.baicai.whitepaste/Updates",
+        files: [
+          {
+            filename: "WhitePaste-v1.0.0-macos.pkg",
+            path: "~/Library/Caches/com.baicai.whitepaste/Updates/WhitePaste-v1.0.0-macos.pkg",
+            version: "1.0.0",
+            size: 4_928_307,
+          },
+        ],
+        totalBytes: 4_928_307,
+        shouldAutoPrompt: true,
+        upgradedFromPending: true,
+        cleanedTempCount: 0,
+      },
+      cleanupFreedNotice: null,
+      cleanupDismissed: false,
+      updateModalOpen: true,
+      settingsOpen: true,
+      quickLookOpen: true,
+      permissionGuideOpen: true,
+    });
+
+    await useAppStore.getState().deleteReadyPkg();
+    expect(useAppStore.getState().readyPkg).toBeNull();
+    expect(useAppStore.getState().readyDeletedNotice).toContain("4.7 MB");
+
+    await useAppStore.getState().keepObsoletePkgs();
+    expect(useAppStore.getState().cleanupDismissed).toBe(true);
+
+    await useAppStore.getState().deleteObsoletePkgs();
+    expect(useAppStore.getState().pkgCleanup?.files).toEqual([]);
+    expect(useAppStore.getState().cleanupFreedNotice).toContain("4.7 MB");
+
+    await useAppStore.getState().quitForInstaller();
+    expect(useAppStore.getState().updateModalOpen).toBe(false);
+    expect(useAppStore.getState().settingsOpen).toBe(false);
+    expect(useAppStore.getState().quickLookOpen).toBe(false);
+    expect(useAppStore.getState().permissionGuideOpen).toBe(false);
+  });
 });

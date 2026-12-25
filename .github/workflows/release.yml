@@ -101,12 +101,37 @@ jobs:
       - run: npm test
       - run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build macOS DMG
+      - name: Build macOS DMG & PKG
+        if: true
         run: |
           npm run tauri build -- --bundles app,dmg
           mkdir -p out
           DMG="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)"
           cp "$DMG" "out/WhitePaste-${{ steps.ver.outputs.tag }}-macos.dmg"
+          PKG_STAGE="$(mktemp -d)"
+          mkdir -p "$PKG_STAGE/root"
+          /usr/bin/ditto "src-tauri/target/release/bundle/macos/WhitePaste.app" "$PKG_STAGE/root/WhitePaste.app"
+          /usr/bin/xattr -cr "$PKG_STAGE/root/WhitePaste.app"
+          pkgbuild --analyze --root "$PKG_STAGE/root" "$PKG_STAGE/component.plist"
+          python3 - "$PKG_STAGE/component.plist" << 'PYEOF'
+          import plistlib, sys
+          p = sys.argv[1]
+          with open(p, "rb") as f:
+              data = plistlib.load(f)
+          for item in data:
+              if isinstance(item, dict):
+                  item["BundleIsRelocatable"] = False
+          with open(p, "wb") as f:
+              plistlib.dump(data, f)
+          PYEOF
+          pkgbuild \
+            --root "$PKG_STAGE/root" \
+            --component-plist "$PKG_STAGE/component.plist" \
+            --identifier com.baicai.whitepaste \
+            --version "${{ steps.ver.outputs.version }}" \
+            --install-location /Applications \
+            "out/WhitePaste-${{ steps.ver.outputs.tag }}-macos.pkg"
+          rm -rf "$PKG_STAGE"
 
       - uses: actions/upload-artifact@v4
         with:

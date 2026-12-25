@@ -68,6 +68,13 @@ export function formatBytes(bytes: number): string {
   return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(1)} ${units[idx]}`;
 }
 
+export function formatMB(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0.0 MB";
+  const mb = bytes / (1024 * 1024);
+  if (mb > 0 && mb < 0.1) return "0.1 MB";
+  return `${mb.toFixed(1)} MB`;
+}
+
 export function formatRelativeTime(timestampMs: number, isZh = true): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
   if (diffSec < 10) return isZh ? "刚刚" : "Just now";

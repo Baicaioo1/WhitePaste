@@ -1,4 +1,5 @@
 pub mod apply;
+pub mod pkg_cache;
 
 use crate::models::{UpdateInfo, UpdateProgressPayload};
 use futures_util::StreamExt;
@@ -99,18 +100,22 @@ pub fn parse_version(tag: &str) -> Vec<u32> {
     parts
 }
 
-pub fn is_newer_version(candidate: &str, current: &str) -> bool {
-    let a = parse_version(candidate);
-    let b = parse_version(current);
-    let max_len = a.len().max(b.len());
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let va = parse_version(a);
+    let vb = parse_version(b);
+    let max_len = va.len().max(vb.len());
     for i in 0..max_len {
-        let av = *a.get(i).unwrap_or(&0);
-        let bv = *b.get(i).unwrap_or(&0);
+        let av = *va.get(i).unwrap_or(&0);
+        let bv = *vb.get(i).unwrap_or(&0);
         if av != bv {
-            return av > bv;
+            return av.cmp(&bv);
         }
     }
-    false
+    std::cmp::Ordering::Equal
+}
+
+pub fn is_newer_version(candidate: &str, current: &str) -> bool {
+    compare_versions(candidate, current) == std::cmp::Ordering::Greater
 }
 
 pub fn extract_clean_release_notes(raw_body: &str) -> String {
@@ -175,7 +180,7 @@ pub fn parse_html_release_fallback(html: &str, resolved_tag: &str) -> UpdateInfo
 
 fn default_asset_for_version(ver: &str) -> (String, String) {
     #[cfg(target_os = "macos")]
-    let name = format!("WhitePaste-v{ver}-macos.dmg");
+    let name = format!("WhitePaste-v{ver}-macos.pkg");
     #[cfg(target_os = "windows")]
     let name = format!("WhitePaste-v{ver}-win64-setup.exe");
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -220,21 +225,30 @@ pub fn pick_matching_asset_for_os(assets: &[Value], os: &str) -> MatchedAssets {
 
         match os {
             "macos" => {
-                let is_zip = lower.contains("macos") && lower.ends_with(".zip");
+                let is_pkg = lower.ends_with(".pkg");
                 let is_dmg = lower.ends_with(".dmg");
+                let is_zip = lower.contains("macos") && lower.ends_with(".zip");
                 if is_zip {
                     out.portable_asset_name = Some(name.to_string());
                     out.portable_asset_url = Some(dl.to_string());
                 }
-                if (is_zip || is_dmg) && out.asset_name.is_none() {
-                    // Prefer .dmg only when no macOS .zip is listed yet; if .zip appears later, keep .dmg or swap below.
+                if is_pkg {
+                    // Always prefer native .pkg installer on macOS.
                     out.asset_name = Some(name.to_string());
                     out.asset_url = Some(dl.to_string());
                     out.asset_size = size;
-                } else if is_zip {
-                    out.asset_name = Some(name.to_string());
-                    out.asset_url = Some(dl.to_string());
-                    out.asset_size = size;
+                } else if (is_dmg || is_zip)
+                    && !out
+                        .asset_name
+                        .as_deref()
+                        .map(|n| n.to_lowercase().ends_with(".pkg"))
+                        .unwrap_or(false)
+                {
+                    if out.asset_name.is_none() || is_dmg {
+                        out.asset_name = Some(name.to_string());
+                        out.asset_url = Some(dl.to_string());
+                        out.asset_size = size;
+                    }
                 }
             }
             "windows" => {
@@ -554,11 +568,11 @@ pub async fn download_update_asset(
     cancel_flag: Arc<AtomicBool>,
     on_progress: impl Fn(UpdateProgressPayload) + Send + Sync + 'static,
 ) -> Result<PathBuf, String> {
-    let dl_dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
+    let cache_dir = pkg_cache::updates_cache_dir();
     let safe_name = Path::new(asset_name)
         .file_name()
         .ok_or_else(|| "invalid asset name".to_string())?;
-    let dest = dl_dir.join(safe_name);
+    let dest = cache_dir.join(safe_name);
     let path = download_to_path_verified(
         asset_url,
         asset_name,
@@ -708,5 +722,29 @@ mod tests {
         let notes = parse_atom_release_notes(atom, "v1.2.3").unwrap();
         assert_eq!(notes, "修复 & 优化");
         assert!(parse_atom_release_notes(atom, "v9.9.9").is_none());
+    }
+
+    #[test]
+    fn prefers_pkg_asset_on_macos_over_dmg_and_zip() {
+        let assets = vec![
+            serde_json::json!({
+                "name": "WhitePaste-v1.1.0-macos.dmg",
+                "browser_download_url": "https://example.com/a.dmg",
+                "size": 1000
+            }),
+            serde_json::json!({
+                "name": "WhitePaste-v1.1.0-macos.zip",
+                "browser_download_url": "https://example.com/a.zip",
+                "size": 900
+            }),
+            serde_json::json!({
+                "name": "WhitePaste-v1.1.0-macos.pkg",
+                "browser_download_url": "https://example.com/a.pkg",
+                "size": 1100
+            }),
+        ];
+        let matched = pick_matching_asset_for_os(&assets, "macos");
+        assert_eq!(matched.asset_name.as_deref(), Some("WhitePaste-v1.1.0-macos.pkg"));
+        assert_eq!(matched.asset_size, Some(1100));
     }
 }

@@ -2,8 +2,9 @@ use crate::clipboard::watcher::{
     write_files_to_clipboard, write_image_file_to_clipboard, write_text_to_clipboard, SelfWriteGuard,
 };
 use crate::models::{
-    AppInfo, AppSettings, ClipItem, ClipListQuery, ClipListResponse, Collection, DockMode,
-    PasteResult, PermissionStatus, StorageStats, UpdateInfo, UpdateInstallResult,
+    AppInfo, AppSettings, ClipItem, ClipListQuery, ClipListResponse, Collection, DeletePkgResult,
+    DockMode, PasteResult, PermissionStatus, PkgCleanupState, StorageStats, UpdateInfo,
+    UpdateInstallResult,
 };
 use crate::platform::{self, FrontmostApp};
 use crate::settings as settings_io;
@@ -566,6 +567,66 @@ pub fn open_downloaded_update(app: AppHandle, state: State<'_, AppState>) -> Res
     app.opener()
         .open_path(path.to_string_lossy().to_string(), None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn inspect_update_cache_cleanup() -> PkgCleanupState {
+    let dir = updater::pkg_cache::updates_cache_dir();
+    let prefs = updater::pkg_cache::DefaultUpgradePrefs;
+    updater::pkg_cache::inspect_and_cleanup_on_launch(&dir, updater::CURRENT_VERSION, &prefs)
+}
+
+#[tauri::command]
+pub fn open_pkg_installer(path: String) -> Result<(), String> {
+    let valid = updater::pkg_cache::validate_cache_child_path(&path, true)?;
+    updater::pkg_cache::open_with_macos_installer(&valid)
+}
+
+#[tauri::command]
+pub fn reveal_update_file(path: String) -> Result<(), String> {
+    let valid = updater::pkg_cache::validate_cache_child_path(&path, false)?;
+    updater::pkg_cache::reveal_in_finder(&valid)
+}
+
+#[tauri::command]
+pub fn delete_ready_update_pkg(
+    state: State<'_, AppState>,
+    filename: String,
+) -> Result<DeletePkgResult, String> {
+    let dir = updater::pkg_cache::updates_cache_dir();
+    let prefs = updater::pkg_cache::DefaultUpgradePrefs;
+    updater::pkg_cache::delete_ready_pkg(&dir, &filename, &prefs, &state.db)
+}
+
+#[tauri::command]
+pub fn delete_obsolete_update_pkgs() -> Result<DeletePkgResult, String> {
+    let dir = updater::pkg_cache::updates_cache_dir();
+    let prefs = updater::pkg_cache::DefaultUpgradePrefs;
+    updater::pkg_cache::delete_obsolete_pkgs(&dir, updater::CURRENT_VERSION, &prefs)
+}
+
+#[tauri::command]
+pub fn ignore_obsolete_update_pkgs() -> Result<Vec<String>, String> {
+    let dir = updater::pkg_cache::updates_cache_dir();
+    let prefs = updater::pkg_cache::DefaultUpgradePrefs;
+    updater::pkg_cache::keep_obsolete_pkgs_for_now(&dir, updater::CURRENT_VERSION, &prefs)
+}
+
+#[tauri::command]
+pub fn quit_for_installer(app: AppHandle, state: State<'_, AppState>) {
+    if let Ok(mut slot) = state.watcher_shutdown.lock() {
+        if let Some(shutdown) = slot.take() {
+            shutdown.stop();
+        }
+    }
+    for (_label, win) in app.webview_windows() {
+        let _ = win.close();
+    }
+    let exit_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        exit_handle.exit(0);
+    });
 }
 
 #[tauri::command]

@@ -37,6 +37,7 @@ export default function App() {
     setUpdateModalOpen,
     setPermissionGuideOpen,
     refreshPermissions,
+    refreshPkgCleanup,
     checkForUpdates,
   } = useAppStore();
 
@@ -45,12 +46,32 @@ export default function App() {
   useEffect(() => {
     if (!isTauri) {
       document.documentElement.classList.add("is-browser-preview");
-      if (new URLSearchParams(window.location.search).get("guide") === "perm") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("guide") === "perm") {
         setPermissionGuideOpen(true);
+      }
+      const updateMode = params.get("update");
+      if (updateMode === "ready") {
+        void checkForUpdates(false).then(() => {
+          useAppStore.setState({
+            updateModalOpen: true,
+            readyPkg: {
+              version: "1.1.0",
+              filename: "WhitePaste-v1.1.0-macos.pkg",
+              path: "~/Library/Caches/com.baicai.whitepaste/Updates/WhitePaste-v1.1.0-macos.pkg",
+              size: 4_928_307,
+              sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              reusedCache: true,
+              installerLaunched: true,
+            },
+          });
+        });
+      } else if (updateMode === "cleanup") {
+        void refreshPkgCleanup(true);
       }
     }
     void init();
-  }, [init, setPermissionGuideOpen]);
+  }, [init, setPermissionGuideOpen, checkForUpdates, refreshPkgCleanup]);
 
   // Apply theme & listen to OS appearance changes
   useEffect(() => {
@@ -88,6 +109,9 @@ export default function App() {
       void refreshPermissions();
       setPermissionGuideOpen(true);
     }).then((u) => cleanups.push(u));
+    void api.listenEvent("app:pkg-cleanup-prompt", () => {
+      void refreshPkgCleanup(true);
+    }).then((u) => cleanups.push(u));
     void api.listenEvent<boolean>("app:monitoring-changed", (paused) => {
       const s = useAppStore.getState().settings;
       if (s) useAppStore.setState({ settings: { ...s, monitoringPaused: paused } });
@@ -109,7 +133,7 @@ export default function App() {
       window.removeEventListener("resize", onResizeOrMove);
       window.clearTimeout(saveTimer);
     };
-  }, [refreshClips, openSettings, setUpdateModalOpen, setPermissionGuideOpen, refreshPermissions, checkForUpdates]);
+  }, [refreshClips, openSettings, setUpdateModalOpen, setPermissionGuideOpen, refreshPermissions, refreshPkgCleanup, checkForUpdates]);
 
   const t = tFor(settings?.language ?? "zh-CN");
   const isMac = isMacPlatform();
