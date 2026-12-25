@@ -10,7 +10,7 @@
 
 <!-- AUTO:BADGES:START -->
 <p>
-  <a href="https://github.com/Baicaioo1/WhitePaste/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/release-v1.0.0-38BDF8?style=flat-square&labelColor=0F172A" alt="Release v1.0.0" /></a>
+  <a href="https://github.com/Baicaioo1/WhitePaste/releases/tag/v1.0.1"><img src="https://img.shields.io/badge/release-v1.0.1-38BDF8?style=flat-square&labelColor=0F172A" alt="Release v1.0.1" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2014%2B%20%7C%20Windows%2010%2F11-64748B?style=flat-square&labelColor=0F172A" alt="Platform" />
   <img src="https://img.shields.io/badge/stack-Tauri%202%20%2B%20Rust%20%2B%20React%2019-0A84FF?style=flat-square&labelColor=0F172A" alt="Stack" />
   <a href="https://github.com/Baicaioo1/WhitePaste/actions"><img src="https://img.shields.io/github/actions/workflow/status/Baicaioo1/WhitePaste/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0F172A" alt="CI Status" /></a>
@@ -23,12 +23,11 @@
 ---
 
 <!-- AUTO:WHATS_NEW:START -->
-### Latest Release · `v1.0.0` (2026-12-24)
+### Latest Release · `v1.0.1` (2026-12-25)
 
-- Initial public dual-platform release for **macOS 14+** and **Windows 10/11**, built with **Tauri 2, Rust, React 19, and Tailwind CSS v4**.
-- **PasteNow Liquid Glass UI**: native macOS `NSGlassEffectView` (with `NSVisualEffectView` fallback), Windows Acrylic/Mica backdrop, list/grid views, floating/bottom-dock/side-drawer modes, color swatches, image thumbnails, link domain chips, code blocks, and Space Quick Look.
-- **PastePal Workflows**: color-coded Collections (exempt from pruning), collapsible inline editor & 8 quick text/JSON transforms, password-manager ignore rules, and native OS privacy pasteboard filtering.
-- **Ditto Stability & Keyboard Speed**: background Rust clipboard watcher, SQLite WAL + FTS5 (`trigram` + CJK fallback), SHA-256 dedup & bump-to-top, external Blob GC, `Cmd/Ctrl+1..9` quick paste, multi-select merge paste, atomic `.wppart` writes, macOS Accessibility TCC upgrade recovery, and in-app GitHub Release updater.
+- **macOS App-Cache `.pkg` Updater & Native Installer Handoff**: downloads exclusively into `~/Library/Caches/com.baicai.whitepaste/Updates/` (never touching `~/Downloads`), writes `.part` with size + `xar!` magic + optional SHA-256 verification before atomic rename and `cache_meta.json`, reuses validated cached packages, strips `com.apple.quarantine`, stores pending upgrade version in `NSUserDefaults`, and opens `/System/Library/CoreServices/Installer.app` directly with a 4-action Ready modal.
+- **Dual Cleanup Prompts & Anti-Nag Policy**: delete immediately from the Ready modal, or accept the post-upgrade / up-to-date amber cleanup card (`Delete`, `Reveal in Finder`, `Keep for Now` saved to `NSUserDefaults` ignore list and reset on newer versions).
+- **Non-Relocatable `.pkg` Packaging & Decoupled Release CI**: builds non-relocatable (`BundleIsRelocatable = False`) `/Applications`-targeted `WhitePaste-v1.0.1-macos.pkg`, auto-unregisters and cleans intermediate `.app` bundles, decouples Windows Release CI from macOS queues, and merges all platform checksums into a single `SHA256SUMS.txt`.
 <!-- AUTO:WHATS_NEW:END -->
 
 ---
@@ -38,7 +37,7 @@
 <!-- AUTO:DOWNLOADS:START -->
 | Platform | Package | Link |
 | :--- | :--- | :--- |
-| **macOS 14+ (Apple Silicon)** | DMG Installer | [Releases](https://github.com/Baicaioo1/WhitePaste/releases/latest) |
+| **macOS 14+ (Apple Silicon)** | PKG Installer (Recommended) / DMG | [Releases](https://github.com/Baicaioo1/WhitePaste/releases/latest) |
 | **Windows 10/11 (x64)** | NSIS Setup / Portable ZIP | [Releases](https://github.com/Baicaioo1/WhitePaste/releases/latest) |
 <!-- AUTO:DOWNLOADS:END -->
 

@@ -5,7 +5,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-RAW_TAG="${1:-v1.0.0}"
+RAW_TAG="${1:-v1.0.1}"
 TAG="v${RAW_TAG#v}"
 VERSION="${TAG#v}"
 REPO="${GITHUB_REPO:-Baicaioo1/WhitePaste}"
