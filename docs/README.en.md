@@ -17,11 +17,7 @@ Liquid-glass cross-platform clipboard manager and quick text transformer
 
 <br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.svg" />
-  <img src="assets/hero-dark.svg" width="880" alt="WhitePaste liquid-glass clipboard manager" />
-</picture>
+<img src="assets/preview.png" width="860" alt="WhitePaste liquid-glass clipboard manager" />
 
 </div>
 

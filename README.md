@@ -19,11 +19,7 @@
 
 <br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-dark.svg" width="880" alt="WhitePaste 液态玻璃剪贴板工具" />
-</picture>
+<img src="docs/assets/preview.png" width="860" alt="WhitePaste 液态玻璃剪贴板工具" />
 
 </div>
 
