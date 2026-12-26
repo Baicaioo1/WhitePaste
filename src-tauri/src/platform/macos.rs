@@ -1,10 +1,9 @@
 use crate::models::{PermissionStatus, ThemeMode};
 use crate::storage::db::Database;
-use enigo::{Direction, Enigo, Key, Keyboard, Settings};
 use objc2_app_kit::{NSRunningApplication, NSWindow, NSWindowCollectionBehavior, NSWorkspace};
 use std::ffi::c_void;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use tauri::{AppHandle, WebviewWindow};
@@ -46,6 +45,17 @@ extern "C" {
 extern "C" {
     static kAXTrustedCheckOptionPrompt: *const c_void;
 }
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventCreateKeyboardEvent(source: *const c_void, virtual_key: u16, key_down: bool) -> *mut c_void;
+    fn CGEventSetFlags(event: *mut c_void, flags: u64);
+    fn CGEventPost(tap: u32, event: *mut c_void);
+}
+
+const K_VK_ANSI_V: u16 = 0x09;
+const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x0010_0000;
+const K_CG_HID_EVENT_TAP: u32 = 0;
 
 pub fn apply_window_glass(app: &AppHandle, window: &WebviewWindow, theme: ThemeMode) {
     let is_dark = match theme {
@@ -111,6 +121,17 @@ pub fn restore_frontmost_app(target: &FrontmostApp) {
         #[allow(deprecated)]
         let _ = app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::ActivateAllWindows);
     }
+    let workspace = NSWorkspace::sharedWorkspace();
+    for _ in 0..18 {
+        if workspace
+            .frontmostApplication()
+            .map(|a| a.processIdentifier() == target.pid)
+            .unwrap_or(false)
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 pub fn is_accessibility_granted() -> bool {
@@ -170,9 +191,14 @@ pub fn reset_accessibility_tcc(bundle_id: &str) -> Result<(), String> {
 }
 
 pub fn current_exe_sha256() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let bytes = std::fs::read(exe).ok()?;
-    Some(crate::storage::blobs::sha256_hex(&bytes))
+    static CACHED: OnceLock<Option<String>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let bytes = std::fs::read(exe).ok()?;
+            Some(crate::storage::blobs::sha256_hex(&bytes))
+        })
+        .clone()
 }
 
 pub fn query_permissions(db: &Arc<Mutex<Database>>) -> PermissionStatus {
@@ -254,10 +280,28 @@ pub fn simulate_paste() -> Result<(), String> {
     if !is_accessibility_granted() {
         return Err("missing_accessibility".to_string());
     }
-    thread::sleep(Duration::from_millis(65));
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-    enigo.key(Key::Meta, Direction::Press).map_err(|e| e.to_string())?;
-    let res = enigo.key(Key::Unicode('v'), Direction::Click);
-    let _ = enigo.key(Key::Meta, Direction::Release);
-    res.map_err(|e| e.to_string())
+    // Use physical kVK_ANSI_V with an explicit Command-only flag mask so physically held
+    // Shift (Shift+Enter) cannot morph into Cmd+Shift+V and non-Latin IMEs paste reliably.
+    thread::sleep(Duration::from_millis(45));
+    unsafe {
+        let down = CGEventCreateKeyboardEvent(std::ptr::null(), K_VK_ANSI_V, true);
+        let up = CGEventCreateKeyboardEvent(std::ptr::null(), K_VK_ANSI_V, false);
+        if down.is_null() || up.is_null() {
+            if !down.is_null() {
+                CFRelease(down);
+            }
+            if !up.is_null() {
+                CFRelease(up);
+            }
+            return Err("无法创建系统粘贴键盘事件".to_string());
+        }
+        CGEventSetFlags(down, K_CG_EVENT_FLAG_MASK_COMMAND);
+        CGEventSetFlags(up, K_CG_EVENT_FLAG_MASK_COMMAND);
+        CGEventPost(K_CG_HID_EVENT_TAP, down);
+        thread::sleep(Duration::from_millis(12));
+        CGEventPost(K_CG_HID_EVENT_TAP, up);
+        CFRelease(down);
+        CFRelease(up);
+    }
+    Ok(())
 }

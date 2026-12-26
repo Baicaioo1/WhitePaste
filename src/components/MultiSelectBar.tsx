@@ -1,12 +1,21 @@
 import { useState } from "react";
 import { Layers, Trash2, X } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "../store/useAppStore";
 import { tFor } from "../lib/i18n";
 
 export function MultiSelectBar() {
-  const { selectedIds, clearMultiSelect, mergePasteSelected, deleteSelected, settings } = useAppStore();
+  const { selectedIds, clearMultiSelect, mergePasteSelected, deleteSelected, language } = useAppStore(
+    useShallow((s) => ({
+      selectedIds: s.selectedIds,
+      clearMultiSelect: s.clearMultiSelect,
+      mergePasteSelected: s.mergePasteSelected,
+      deleteSelected: s.deleteSelected,
+      language: s.settings?.language,
+    }))
+  );
   const [sep, setSep] = useState("\n");
-  const t = tFor(settings?.language ?? "zh-CN");
+  const t = tFor(language ?? "zh-CN");
 
   if (selectedIds.length < 2) return null;
 

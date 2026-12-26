@@ -10,10 +10,11 @@ mod window;
 use clipboard::watcher::{start_clipboard_watcher, SelfWriteGuard};
 use commands::AppState;
 use models::AppSettings;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub fn toggle_main_window(app: &AppHandle) {
@@ -97,6 +98,9 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = app.emit("app:open-update", ());
             }
             "quit" => {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.allow_exit.store(true, Ordering::SeqCst);
+                }
                 app.exit(0);
             }
             _ => {}
@@ -122,6 +126,13 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(state) = app.try_state::<AppState>() {
+                if let Some(front) = platform::capture_frontmost_app() {
+                    if let Ok(mut g) = state.last_frontmost.lock() {
+                        *g = Some(front);
+                    }
+                }
+            }
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
                 let _ = win.set_focus();
@@ -168,6 +179,7 @@ pub fn run() {
                 update_cancel: Arc::new(Mutex::new(None)),
                 last_downloaded_update: Arc::new(Mutex::new(None)),
                 watcher_shutdown: Arc::new(Mutex::new(None)),
+                allow_exit: Arc::new(AtomicBool::new(false)),
             };
             let shutdown_slot = state.watcher_shutdown.clone();
             app.manage(state);
@@ -231,6 +243,57 @@ pub fn run() {
             });
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            let app = window.app_handle();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    let allow = app
+                        .try_state::<AppState>()
+                        .map(|s| s.allow_exit.load(Ordering::SeqCst))
+                        .unwrap_or(false);
+                    if !allow {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+                        return;
+                    }
+                    static LAST_SAVE_MS: AtomicU64 = AtomicU64::new(0);
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let prev_ms = LAST_SAVE_MS.load(Ordering::Relaxed);
+                    if now_ms.saturating_sub(prev_ms) < 300 {
+                        return;
+                    }
+                    LAST_SAVE_MS.store(now_ms, Ordering::Relaxed);
+                    if let Some(state) = app.try_state::<AppState>() {
+                        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+                            let scale = window.scale_factor().unwrap_or(1.0);
+                            let lpos = pos.to_logical::<f64>(scale);
+                            let lsize = size.to_logical::<f64>(scale);
+                            let snap = state.settings.lock().ok().and_then(|mut s| {
+                                if s.window_geometry.dock_mode != models::DockMode::Floating {
+                                    return None;
+                                }
+                                s.window_geometry.x = Some(lpos.x.round() as i32);
+                                s.window_geometry.y = Some(lpos.y.round() as i32);
+                                s.window_geometry.width = lsize.width.round().max(400.0) as u32;
+                                s.window_geometry.height = lsize.height.round().max(320.0) as u32;
+                                Some(s.clone())
+                            });
+                            if let Some(s) = snap {
+                                let _ = settings::save_settings(&state.paths.settings_path, &s);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_clips,

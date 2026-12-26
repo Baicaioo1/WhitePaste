@@ -333,6 +333,11 @@ export const api = {
     return { items, total: items.length, counts: computeMockCounts() };
   },
 
+  async getClipDetail(id: number): Promise<ClipItem | null> {
+    if (isTauri) return call<ClipItem | null>("get_clip_detail", { id });
+    return mockClips.find((c) => c.id === id) ?? null;
+  },
+
   async getBlobPreview(relPath: string): Promise<string> {
     if (isTauri) return call<string>("get_blob_preview", { relPath });
     return sampleSvgThumb;

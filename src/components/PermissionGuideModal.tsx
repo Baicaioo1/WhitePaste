@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -17,12 +18,23 @@ export function PermissionGuideModal() {
     permissionGuideOpen,
     permissionResetting,
     permissions,
-    settings,
+    language,
     refreshPermissions,
     resetPermissionsWithGuide,
     dismissPermissionGuide,
     relaunchApp,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      permissionGuideOpen: s.permissionGuideOpen,
+      permissionResetting: s.permissionResetting,
+      permissions: s.permissions,
+      language: s.settings?.language,
+      refreshPermissions: s.refreshPermissions,
+      resetPermissionsWithGuide: s.resetPermissionsWithGuide,
+      dismissPermissionGuide: s.dismissPermissionGuide,
+      relaunchApp: s.relaunchApp,
+    }))
+  );
 
   useEffect(() => {
     if (!permissionGuideOpen) return;
@@ -33,7 +45,7 @@ export function PermissionGuideModal() {
   }, [permissionGuideOpen, refreshPermissions]);
 
   if (!permissionGuideOpen || !permissions) return null;
-  const t = tFor(settings?.language ?? "zh-CN");
+  const t = tFor(language ?? "zh-CN");
   const isStale = permissions.staleAfterUpgrade || permissions.postUpdatePending;
   const granted = permissions.accessibilityGranted;
 

@@ -114,6 +114,9 @@ pub fn dismiss_permission_guide(_db: &Arc<Mutex<Database>>) {}
 pub fn simulate_paste() -> Result<(), String> {
     thread::sleep(Duration::from_millis(55));
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
+    // Release Shift/Alt if still held from Shift+Enter before sending Ctrl+V.
+    let _ = enigo.key(Key::Shift, Direction::Release);
+    let _ = enigo.key(Key::Alt, Direction::Release);
     enigo
         .key(Key::Control, Direction::Press)
         .map_err(|e| e.to_string())?;

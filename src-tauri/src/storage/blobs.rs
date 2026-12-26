@@ -29,12 +29,14 @@ pub fn store_image_rgba(
     blobs_dir: &Path,
     width: u32,
     height: u32,
-    rgba_bytes: &[u8],
+    rgba_bytes: Vec<u8>,
+    precomputed_hash: Option<String>,
 ) -> Result<StoredImage, String> {
-    let img_buf = image::RgbaImage::from_raw(width, height, rgba_bytes.to_vec())
+    let hash = precomputed_hash.unwrap_or_else(|| sha256_hex(&rgba_bytes));
+    let img_buf = image::RgbaImage::from_raw(width, height, rgba_bytes)
         .ok_or_else(|| "invalid RGBA buffer dimensions".to_string())?;
     let dyn_img = DynamicImage::ImageRgba8(img_buf);
-    store_dynamic_image(blobs_dir, &dyn_img, sha256_hex(rgba_bytes))
+    store_dynamic_image(blobs_dir, &dyn_img, hash)
 }
 
 fn store_dynamic_image(
@@ -130,10 +132,21 @@ pub fn gc_orphan_blobs(blobs_dir: &Path, referenced: &HashSet<String>) -> usize 
     let Ok(entries) = fs::read_dir(blobs_dir) else {
         return 0;
     };
+    let stale_cutoff = std::time::Duration::from_secs(300);
     let mut removed = 0;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.ends_with(".wppart") {
+            let is_stale = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .map(|age| age >= stale_cutoff)
+                .unwrap_or(false);
+            if is_stale && fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
             continue;
         }
         if !referenced.contains(&name) && fs::remove_file(entry.path()).is_ok() {
@@ -151,23 +164,24 @@ mod tests {
     fn store_and_gc_orphan_blobs() {
         let dir = std::env::temp_dir().join(format!("whitepaste-blobs-{}", uuid::Uuid::new_v4()));
         let rgba = vec![255u8; 4 * 4 * 4];
-        let stored = store_image_rgba(&dir, 4, 4, &rgba).unwrap();
+        let stored = store_image_rgba(&dir, 4, 4, rgba, None).unwrap();
         assert!(dir.join(&stored.blob_rel).exists());
         assert!(dir.join(&stored.thumb_rel).exists());
 
         let data_url = read_blob_data_url(&dir, &stored.thumb_rel).unwrap();
         assert!(data_url.starts_with("data:image/png;base64,"));
 
-        let orphan = dir.join("orphan.png");
-        fs::write(&orphan, b"stale").unwrap();
-
-        let mut keep = HashSet::new();
-        keep.insert(stored.blob_rel.clone());
-        keep.insert(stored.thumb_rel.clone());
-        assert_eq!(gc_orphan_blobs(&dir, &keep), 1);
+        // Fresh .wppart must be preserved; stale orphan non-part blob is removed.
+        let fresh_part = dir.join("active.wppart");
+        fs::write(&fresh_part, b"tmp").unwrap();
+        let orphan = dir.join("deadbeef.png");
+        fs::write(&orphan, b"old").unwrap();
+        let mut referenced = HashSet::new();
+        referenced.insert(stored.blob_rel.clone());
+        referenced.insert(stored.thumb_rel.clone());
+        assert_eq!(gc_orphan_blobs(&dir, &referenced), 1);
+        assert!(fresh_part.exists());
         assert!(!orphan.exists());
-        assert!(dir.join(&stored.blob_rel).exists());
-
         let _ = fs::remove_dir_all(&dir);
     }
 }

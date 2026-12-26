@@ -21,9 +21,79 @@ describe("useAppStore", () => {
 
     useAppStore.getState().setFilter("all");
     useAppStore.getState().setSearch("WhitePaste");
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 180));
     const searched = useAppStore.getState().clips;
     expect(searched.length).toBeGreaterThan(0);
+  });
+
+  it("evicts deleted image blobCache entries and ignores stale out-of-order listClips responses", async () => {
+    const { api } = await import("../lib/tauri");
+    const origList = api.listClips;
+    useAppStore.setState({
+      blobCache: { "a.thumb.png": "data:a", "a.png": "data:full" },
+      clips: [
+        {
+          id: 901,
+          kind: "image",
+          contentHash: "ih1",
+          textContent: "Image 10x10",
+          htmlContent: null,
+          rtfContent: null,
+          blobPath: "a.png",
+          thumbPath: "a.thumb.png",
+          imageWidth: 10,
+          imageHeight: 10,
+          filePaths: [],
+          fileTotalBytes: 0,
+          colorHex: null,
+          colorRgb: null,
+          sourceApp: "Preview",
+          sourceBundleId: null,
+          isPinned: false,
+          copyCount: 1,
+          charCount: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          byteSize: 10,
+          collectionIds: [],
+        },
+      ],
+    });
+    await useAppStore.getState().deleteSelected([901]);
+    expect(useAppStore.getState().blobCache["a.thumb.png"]).toBeUndefined();
+    expect(useAppStore.getState().blobCache["a.png"]).toBeUndefined();
+
+    let resolveSlow!: (v: Awaited<ReturnType<typeof origList>>) => void;
+    let callIdx = 0;
+    api.listClips = () => {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Promise((r) => {
+          resolveSlow = r;
+        });
+      }
+      return Promise.resolve({
+        items: [useAppStore.getState().clips[0] ?? {
+          id: 2, kind: "text", contentHash: "new", textContent: "NEW", htmlContent: null, rtfContent: null,
+          blobPath: null, thumbPath: null, imageWidth: null, imageHeight: null, filePaths: [], fileTotalBytes: 0,
+          colorHex: null, colorRgb: null, sourceApp: null, sourceBundleId: null, isPinned: false, copyCount: 1,
+          charCount: 3, createdAt: 1, updatedAt: 1, byteSize: 3, collectionIds: [],
+        }],
+        total: 1,
+        counts: useAppStore.getState().counts,
+      });
+    };
+    try {
+      const pSlow = useAppStore.getState().refreshClips();
+      const pFast = useAppStore.getState().refreshClips();
+      await pFast;
+      const fastItems = useAppStore.getState().clips;
+      resolveSlow({ items: [], total: 0, counts: useAppStore.getState().counts });
+      await pSlow;
+      expect(useAppStore.getState().clips).toEqual(fastItems);
+    } finally {
+      api.listClips = origList;
+    }
   });
 
   it("tracks multi-select toggle order and clears cleanly", () => {

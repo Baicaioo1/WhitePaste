@@ -8,6 +8,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "../store/useAppStore";
 import { api } from "../lib/tauri";
 import { tFor } from "../lib/i18n";
@@ -34,7 +35,29 @@ export function UpdateModal() {
     quitForInstaller,
     settings,
     saveSettings,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      updateModalOpen: s.updateModalOpen,
+      setUpdateModalOpen: s.setUpdateModalOpen,
+      updateInfo: s.updateInfo,
+      updateProgress: s.updateProgress,
+      readyPkg: s.readyPkg,
+      readyDeletedNotice: s.readyDeletedNotice,
+      pkgCleanup: s.pkgCleanup,
+      cleanupFreedNotice: s.cleanupFreedNotice,
+      cleanupDismissed: s.cleanupDismissed,
+      startUpdateDownload: s.startUpdateDownload,
+      cancelUpdateDownload: s.cancelUpdateDownload,
+      openReadyInstaller: s.openReadyInstaller,
+      revealUpdatePath: s.revealUpdatePath,
+      deleteReadyPkg: s.deleteReadyPkg,
+      deleteObsoletePkgs: s.deleteObsoletePkgs,
+      keepObsoletePkgs: s.keepObsoletePkgs,
+      quitForInstaller: s.quitForInstaller,
+      settings: s.settings,
+      saveSettings: s.saveSettings,
+    }))
+  );
 
   if (!updateModalOpen || !settings) return null;
   const t = tFor(settings.language);

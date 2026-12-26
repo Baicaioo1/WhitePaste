@@ -132,6 +132,34 @@ const emptyCounts: ClipCounts = {
 };
 
 let toastSeq = 1;
+let listSeq = 0;
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+const MAX_BLOB_CACHE_ENTRIES = 120;
+const inFlightBlobs = new Set<string>();
+const blobLruOrder: string[] = [];
+
+function putBlobLru(cache: Record<string, string>, relPath: string, dataUrl: string): Record<string, string> {
+  const existingIdx = blobLruOrder.indexOf(relPath);
+  if (existingIdx >= 0) blobLruOrder.splice(existingIdx, 1);
+  blobLruOrder.push(relPath);
+  const next = { ...cache, [relPath]: dataUrl };
+  while (blobLruOrder.length > MAX_BLOB_CACHE_ENTRIES) {
+    const oldest = blobLruOrder.shift();
+    if (oldest) delete next[oldest];
+  }
+  return next;
+}
+
+function evictBlobPaths(cache: Record<string, string>, paths: string[]): Record<string, string> {
+  if (paths.length === 0) return cache;
+  const next = { ...cache };
+  for (const p of paths) {
+    delete next[p];
+    const idx = blobLruOrder.indexOf(p);
+    if (idx >= 0) blobLruOrder.splice(idx, 1);
+  }
+  return next;
+}
 
 export const useAppStore = create<AppStore>((set, get) => ({
   clips: [],
@@ -184,14 +212,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
       collections,
       viewMode: settings.defaultView === "grid" ? "grid" : "list",
       dockMode: settings.windowGeometry.dockMode,
+      ...(permissions.shouldAutoGuide ? { permissionGuideOpen: true } : {}),
     });
     await get().refreshClips();
+    void get().refreshPkgCleanup(true);
     if (settings.autoCheckUpdates && !settings.suppressUpdatePrompt) {
       void get().checkForUpdates(true);
     }
   },
 
   async refreshClips() {
+    const seq = ++listSeq;
     const { search, filter, activeCollectionId, selectedId } = get();
     const res = await api.listClips({
       search: search.trim() || null,
@@ -200,6 +231,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       collectionId: activeCollectionId,
       limit: 500,
     });
+    if (seq !== listSeq) return;
     const stillExists = selectedId != null && res.items.some((c) => c.id === selectedId);
     set({
       clips: res.items,
@@ -207,11 +239,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
       counts: res.counts,
       selectedId: stillExists ? selectedId : res.items[0]?.id ?? null,
     });
-    for (const item of res.items) {
-      if (item.kind === "image" && item.thumbPath && !get().blobCache[item.thumbPath]) {
-        void get().loadBlobPreview(item.thumbPath);
-      }
-    }
   },
 
   async refreshCollections() {
@@ -230,18 +257,30 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   async loadBlobPreview(relPath: string) {
-    if (get().blobCache[relPath]) return;
+    if (!relPath || get().blobCache[relPath] || inFlightBlobs.has(relPath)) return;
+    inFlightBlobs.add(relPath);
     try {
       const dataUrl = await api.getBlobPreview(relPath);
-      set((s) => ({ blobCache: { ...s.blobCache, [relPath]: dataUrl } }));
+      set((s) => ({ blobCache: putBlobLru(s.blobCache, relPath, dataUrl) }));
     } catch {
       // Missing thumbnail is handled softly by card placeholder
+    } finally {
+      inFlightBlobs.delete(relPath);
     }
   },
 
   setSearch(q) {
     set({ search: q });
-    void get().refreshClips();
+    if (searchDebounceTimer != null) clearTimeout(searchDebounceTimer);
+    if (!q.trim()) {
+      searchDebounceTimer = null;
+      void get().refreshClips();
+      return;
+    }
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      void get().refreshClips();
+    }, 120);
   },
 
   setFilter(f) {
@@ -416,14 +455,26 @@ export const useAppStore = create<AppStore>((set, get) => ({
   async deleteSelected(ids) {
     if (ids.length === 0) return;
     const t = tFor(get().settings?.language ?? "zh-CN");
+    const removedBlobPaths: string[] = [];
+    for (const c of get().clips) {
+      if (ids.includes(c.id)) {
+        if (c.thumbPath) removedBlobPaths.push(c.thumbPath);
+        if (c.blobPath) removedBlobPaths.push(c.blobPath);
+      }
+    }
     await api.deleteClips(ids);
-    set({ selectedIds: [] });
+    set((s) => ({
+      selectedIds: [],
+      blobCache: evictBlobPaths(s.blobCache, removedBlobPaths),
+    }));
     await Promise.all([get().refreshClips(), get().refreshCollections()]);
     get().pushToast({ text: t.deletedToast(ids.length), tone: "info" });
   },
 
   async clearHistory(includePinned) {
     await api.clearHistory(includePinned);
+    blobLruOrder.length = 0;
+    set({ blobCache: {} });
     await Promise.all([get().refreshClips(), get().refreshCollections(), get().refreshStorageStats()]);
   },
 

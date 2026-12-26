@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   X,
   Sliders,
@@ -72,7 +73,29 @@ export function SettingsModal() {
     checkForUpdates,
     setUpdateModalOpen,
     pushToast,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      settingsOpen: s.settingsOpen,
+      settingsTab: s.settingsTab,
+      openSettings: s.openSettings,
+      closeSettings: s.closeSettings,
+      settings: s.settings,
+      saveSettings: s.saveSettings,
+      storageStats: s.storageStats,
+      refreshStorageStats: s.refreshStorageStats,
+      clearHistory: s.clearHistory,
+      permissions: s.permissions,
+      refreshPermissions: s.refreshPermissions,
+      setPermissionGuideOpen: s.setPermissionGuideOpen,
+      relaunchApp: s.relaunchApp,
+      appInfo: s.appInfo,
+      updateInfo: s.updateInfo,
+      updateChecking: s.updateChecking,
+      checkForUpdates: s.checkForUpdates,
+      setUpdateModalOpen: s.setUpdateModalOpen,
+      pushToast: s.pushToast,
+    }))
+  );
 
   const [draft, setDraft] = useState<AppSettings | null>(null);
   const [newIgnore, setNewIgnore] = useState("");
@@ -286,8 +309,16 @@ export function SettingsModal() {
                       min={100}
                       max={20000}
                       value={draft.maxHistoryItems}
-                      onChange={(e) => setDraft({ ...draft, maxHistoryItems: Number(e.target.value) })}
-                      onBlur={() => void saveSettings(draft)}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        setDraft({ ...draft, maxHistoryItems: Number.isFinite(raw) ? raw : 100 });
+                      }}
+                      onBlur={() => {
+                        const clamped = Math.min(20000, Math.max(100, Math.round(Number.isFinite(draft.maxHistoryItems) ? draft.maxHistoryItems : 1000)));
+                        const next = { ...draft, maxHistoryItems: clamped };
+                        setDraft(next);
+                        void saveSettings(next);
+                      }}
                       className="tabular w-[110px] h-7 px-2.5 rounded-lg text-[12px] bg-transparent outline-none text-right"
                       style={{ border: "1px solid var(--border-subtle)", color: "var(--fg)" }}
                     />
@@ -299,8 +330,16 @@ export function SettingsModal() {
                       min={0}
                       max={3650}
                       value={draft.retentionDays}
-                      onChange={(e) => setDraft({ ...draft, retentionDays: Number(e.target.value) })}
-                      onBlur={() => void saveSettings(draft)}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        setDraft({ ...draft, retentionDays: Number.isFinite(raw) ? raw : 0 });
+                      }}
+                      onBlur={() => {
+                        const clamped = Math.min(3650, Math.max(0, Math.round(Number.isFinite(draft.retentionDays) ? draft.retentionDays : 0)));
+                        const next = { ...draft, retentionDays: clamped };
+                        setDraft(next);
+                        void saveSettings(next);
+                      }}
                       className="tabular w-[110px] h-7 px-2.5 rounded-lg text-[12px] bg-transparent outline-none text-right"
                       style={{ border: "1px solid var(--border-subtle)", color: "var(--fg)" }}
                     />

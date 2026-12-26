@@ -492,28 +492,43 @@ pub async fn download_or_prepare_pkg(
         .build()
         .map_err(|e| e.to_string())?;
 
-    // Fetch optional remote SHA-256 if provided (trusted host required).
-    let mut remote_sha256: Option<String> = None;
-    if let Some(sums_url) = info.sha256_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if !super::is_trusted_download_url(sums_url) {
-            return Err("SHA-256 校验地址不受信任，已中止下载。".to_string());
-        }
-        on_progress(UpdateProgressPayload {
-            stage: "verifying".to_string(),
-            downloaded_bytes: 0,
-            total_bytes: 0,
-            percent: 2.0,
-            message: Some("正在获取 SHA-256 校验信息...".to_string()),
-            saved_path: None,
-        });
-        if let Ok(resp) = client.get(sums_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(text) = resp.text().await {
-                    remote_sha256 = super::parse_sha256_manifest(&text, &safe_name);
-                }
-            }
-        }
+    // Fail closed: require a trusted SHA-256 manifest URL and matching entry before cache reuse,
+    // quarantine removal, or launching Installer.app.
+    let sums_url = info
+        .sha256_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "更新缺少 SHA-256 校验清单地址，已中止安装。".to_string())?;
+    if !super::is_trusted_download_url(sums_url) {
+        return Err("SHA-256 校验地址不受信任，已中止下载。".to_string());
     }
+    on_progress(UpdateProgressPayload {
+        stage: "verifying".to_string(),
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        percent: 2.0,
+        message: Some("正在获取 SHA-256 校验信息...".to_string()),
+        saved_path: None,
+    });
+    let sums_resp = client
+        .get(sums_url)
+        .send()
+        .await
+        .map_err(|e| format!("无法获取 SHA-256 校验清单，已中止下载: {e}"))?;
+    if !sums_resp.status().is_success() {
+        return Err(format!(
+            "SHA-256 校验清单请求失败 (HTTP {})，已中止下载。",
+            sums_resp.status()
+        ));
+    }
+    let sums_text = sums_resp
+        .text()
+        .await
+        .map_err(|e| format!("读取 SHA-256 校验清单失败: {e}"))?;
+    let expected_sha = super::parse_sha256_manifest(&sums_text, &safe_name)
+        .ok_or_else(|| format!("SHA-256 校验清单中未找到 {safe_name}，已中止下载。"))?;
+    let remote_sha256: Option<String> = Some(expected_sha);
 
     // Reuse cached .pkg if version, filename, size, xar! header, and SHA-256 all pass.
     let mut ready = if let Some(cached) = try_reuse_cached_pkg(
@@ -1020,6 +1035,40 @@ mod tests {
         assert!(dir.join(future_pkg).exists());
         assert!(del.freed_bytes >= old_sz);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_or_prepare_pkg_fails_closed_without_sha256_url() {
+        let dir = std::env::temp_dir().join(format!("whitepaste-failclosed-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(Mutex::new(Database::open_in_memory(&dir.join("blobs")).unwrap()));
+        let prefs = MemPrefs::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let info = UpdateInfo {
+            current_version: "1.0.0".to_string(),
+            latest_version: "1.1.0".to_string(),
+            has_update: true,
+            release_url: "https://github.com/Baicaioo1/WhitePaste/releases/tag/v1.1.0".to_string(),
+            notes: String::new(),
+            asset_name: Some("WhitePaste-v1.1.0-macos.pkg".to_string()),
+            asset_url: Some("https://github.com/Baicaioo1/WhitePaste/releases/download/v1.1.0/WhitePaste-v1.1.0-macos.pkg".to_string()),
+            asset_size: Some(128),
+            portable_asset_name: None,
+            portable_asset_url: None,
+            sha256_url: None,
+            source: "test".to_string(),
+        };
+        let err = tauri::async_runtime::block_on(download_or_prepare_pkg(
+            &dir,
+            &info,
+            &prefs,
+            &db,
+            cancel,
+            |_| {},
+        ))
+        .expect_err("must fail closed without sha256_url");
+        assert!(err.contains("SHA-256"), "unexpected error: {err}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

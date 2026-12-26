@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "./store/useAppStore";
 import { api, isTauri, type UpdateProgressPayload } from "./lib/tauri";
 import { useKeyboardNav } from "./hooks/useKeyboardNav";
@@ -29,7 +30,8 @@ export default function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const {
     init,
-    settings,
+    themeSetting,
+    languageSetting,
     dockMode,
     inspectorOpen,
     refreshClips,
@@ -39,7 +41,22 @@ export default function App() {
     refreshPermissions,
     refreshPkgCleanup,
     checkForUpdates,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      init: s.init,
+      themeSetting: s.settings?.theme,
+      languageSetting: s.settings?.language,
+      dockMode: s.dockMode,
+      inspectorOpen: s.inspectorOpen,
+      refreshClips: s.refreshClips,
+      openSettings: s.openSettings,
+      setUpdateModalOpen: s.setUpdateModalOpen,
+      setPermissionGuideOpen: s.setPermissionGuideOpen,
+      refreshPermissions: s.refreshPermissions,
+      refreshPkgCleanup: s.refreshPkgCleanup,
+      checkForUpdates: s.checkForUpdates,
+    }))
+  );
 
   useKeyboardNav(searchInputRef);
 
@@ -79,7 +96,7 @@ export default function App() {
       ? new URLSearchParams(window.location.search).get("theme")
       : null;
     const override = queryTheme === "light" || queryTheme === "dark" ? queryTheme : null;
-    const theme = override ?? settings?.theme ?? "dark";
+    const theme = override ?? themeSetting ?? "dark";
     applyThemeAttr(theme);
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
     if (!mq) return;
@@ -90,35 +107,42 @@ export default function App() {
     };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
-  }, [settings?.theme]);
+  }, [themeSetting]);
 
-  // Subscribe to Rust backend events
+  // Subscribe to Rust backend events (guarded with `disposed` so StrictMode never leaks listeners)
   useEffect(() => {
+    let disposed = false;
     const cleanups: (() => void)[] = [];
-    void api.listenEvent<number>("clipboard:updated", () => void refreshClips()).then((u) => cleanups.push(u));
-    void api.listenEvent("app:window-shown", () => {
+    const sub = <T,>(event: string, handler: (payload: T) => void) => {
+      void api.listenEvent<T>(event, handler).then((u) => {
+        if (disposed) u();
+        else cleanups.push(u);
+      });
+    };
+    sub<number>("clipboard:updated", () => void refreshClips());
+    sub("app:window-shown", () => {
       void refreshClips();
       window.setTimeout(() => searchInputRef.current?.focus(), 40);
-    }).then((u) => cleanups.push(u));
-    void api.listenEvent("app:open-settings", () => openSettings("general")).then((u) => cleanups.push(u));
-    void api.listenEvent("app:open-update", () => {
+    });
+    sub("app:open-settings", () => openSettings("general"));
+    sub("app:open-update", () => {
       setUpdateModalOpen(true);
       void checkForUpdates(false);
-    }).then((u) => cleanups.push(u));
-    void api.listenEvent("app:permission-guide", () => {
+    });
+    sub("app:permission-guide", () => {
       void refreshPermissions();
       setPermissionGuideOpen(true);
-    }).then((u) => cleanups.push(u));
-    void api.listenEvent("app:pkg-cleanup-prompt", () => {
+    });
+    sub("app:pkg-cleanup-prompt", () => {
       void refreshPkgCleanup(true);
-    }).then((u) => cleanups.push(u));
-    void api.listenEvent<boolean>("app:monitoring-changed", (paused) => {
+    });
+    sub<boolean>("app:monitoring-changed", (paused) => {
       const s = useAppStore.getState().settings;
       if (s) useAppStore.setState({ settings: { ...s, monitoringPaused: paused } });
-    }).then((u) => cleanups.push(u));
-    void api.listenEvent<UpdateProgressPayload>("updater:progress", (p) => {
+    });
+    sub<UpdateProgressPayload>("updater:progress", (p) => {
       useAppStore.setState({ updateProgress: p });
-    }).then((u) => cleanups.push(u));
+    });
 
     let saveTimer: number | undefined;
     const onResizeOrMove = () => {
@@ -129,13 +153,14 @@ export default function App() {
     window.addEventListener("resize", onResizeOrMove);
 
     return () => {
+      disposed = true;
       cleanups.forEach((fn) => fn());
       window.removeEventListener("resize", onResizeOrMove);
       window.clearTimeout(saveTimer);
     };
   }, [refreshClips, openSettings, setUpdateModalOpen, setPermissionGuideOpen, refreshPermissions, refreshPkgCleanup, checkForUpdates]);
 
-  const t = tFor(settings?.language ?? "zh-CN");
+  const t = tFor(languageSetting ?? "zh-CN");
   const isMac = isMacPlatform();
 
   return (

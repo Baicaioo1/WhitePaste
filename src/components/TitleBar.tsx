@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   Search,
   X,
@@ -37,7 +38,23 @@ export function TitleBar({ searchInputRef }: TitleBarProps) {
     settings,
     toggleMonitoring,
     updateInfo,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      search: s.search,
+      setSearch: s.setSearch,
+      viewMode: s.viewMode,
+      setViewMode: s.setViewMode,
+      dockMode: s.dockMode,
+      setDockMode: s.setDockMode,
+      inspectorOpen: s.inspectorOpen,
+      setInspectorOpen: s.setInspectorOpen,
+      openSettings: s.openSettings,
+      setUpdateModalOpen: s.setUpdateModalOpen,
+      settings: s.settings,
+      toggleMonitoring: s.toggleMonitoring,
+      updateInfo: s.updateInfo,
+    }))
+  );
 
   const t = tFor(settings?.language ?? "zh-CN");
   const paused = settings?.monitoringPaused ?? false;

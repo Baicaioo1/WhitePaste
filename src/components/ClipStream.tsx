@@ -1,6 +1,7 @@
-import { useRef, useEffect } from "react";
+import { useRef, useEffect, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Clipboard, SearchX } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "../store/useAppStore";
 import { tFor } from "../lib/i18n";
 import { ClipCard } from "./ClipCard";
@@ -20,36 +21,73 @@ export function ClipStream() {
     activeCollectionId,
     setSearch,
     setFilter,
-    settings,
-  } = useAppStore();
+    language,
+  } = useAppStore(
+    useShallow((s) => ({
+      clips: s.clips,
+      selectedId: s.selectedId,
+      selectedIds: s.selectedIds,
+      setSelectedId: s.setSelectedId,
+      toggleMultiSelect: s.toggleMultiSelect,
+      pasteSelected: s.pasteSelected,
+      viewMode: s.viewMode,
+      dockMode: s.dockMode,
+      search: s.search,
+      filter: s.filter,
+      activeCollectionId: s.activeCollectionId,
+      setSearch: s.setSearch,
+      setFilter: s.setFilter,
+      language: s.settings?.language,
+    }))
+  );
 
-  const t = tFor(settings?.language ?? "zh-CN");
+  const t = tFor(language ?? "zh-CN");
   const parentRef = useRef<HTMLDivElement>(null);
+  const [gridCols, setGridCols] = useState(3);
 
   const isHorizontal = dockMode === "bottom_dock";
   const isGrid = !isHorizontal && viewMode === "grid";
 
+  useEffect(() => {
+    if (!isGrid) return;
+    const el = parentRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = (w: number) => {
+      const inner = Math.max(220, w - 28);
+      setGridCols(Math.max(1, Math.floor((inner + 10) / 230)));
+    };
+    update(el.clientWidth);
+    const ro = new ResizeObserver((entries) => {
+      if (entries[0]) update(entries[0].contentRect.width);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isGrid]);
+
+  const rowCount = isGrid ? Math.ceil(clips.length / gridCols) : clips.length;
+
   const virtualizer = useVirtualizer({
-    count: isGrid ? 0 : clips.length,
+    count: rowCount,
     getScrollElement: () => parentRef.current,
     horizontal: isHorizontal,
     estimateSize: (idx) => {
       if (isHorizontal) return 260;
+      if (isGrid) return 156;
       const item = clips[idx];
       if (item?.kind === "color" || item?.kind === "image") return 92;
       if (item?.kind === "code") return 112;
       return 96;
     },
-    overscan: 6,
+    overscan: isGrid ? 3 : 6,
   });
 
   useEffect(() => {
-    if (isGrid || selectedId == null) return;
+    if (selectedId == null) return;
     const idx = clips.findIndex((c) => c.id === selectedId);
     if (idx >= 0) {
-      virtualizer.scrollToIndex(idx, { align: "auto" });
+      virtualizer.scrollToIndex(isGrid ? Math.floor(idx / gridCols) : idx, { align: "auto" });
     }
-  }, [selectedId, clips, isGrid, virtualizer]);
+  }, [selectedId, clips, isGrid, gridCols, virtualizer]);
 
   if (clips.length === 0) {
     const isFiltering = Boolean(search.trim()) || filter !== "all" || activeCollectionId != null;
@@ -94,20 +132,37 @@ export function ClipStream() {
   if (isGrid) {
     return (
       <div ref={parentRef} className="flex-1 overflow-y-auto p-3.5">
-        <div className="grid gap-2.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))" }}>
-          {clips.map((item, idx) => (
-            <div key={item.id} className="min-h-[146px]">
-              <ClipCard
-                item={item}
-                index={idx}
-                selected={selectedId === item.id}
-                multiSelected={selectedIds.includes(item.id)}
-                compact={false}
-                onClick={(e) => handleCardClick(e, item.id)}
-                onDoubleClick={() => void pasteSelected(item.id, false, false)}
-              />
-            </div>
-          ))}
+        <div className="relative w-full" style={{ height: `${virtualizer.getTotalSize()}px` }}>
+          {virtualizer.getVirtualItems().map((vRow) => {
+            const start = vRow.index * gridCols;
+            const rowItems = clips.slice(start, start + gridCols);
+            return (
+              <div
+                key={vRow.index}
+                data-index={vRow.index}
+                className="absolute left-0 right-0 grid gap-2.5 pb-2.5"
+                style={{
+                  transform: `translateY(${vRow.start}px)`,
+                  height: `${vRow.size}px`,
+                  gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
+                }}
+              >
+                {rowItems.map((item, offset) => (
+                  <div key={item.id} className="min-h-0 h-full">
+                    <ClipCard
+                      item={item}
+                      index={start + offset}
+                      selected={selectedId === item.id}
+                      multiSelected={selectedIds.includes(item.id)}
+                      compact={false}
+                      onClick={(e) => handleCardClick(e, item.id)}
+                      onDoubleClick={() => void pasteSelected(item.id, false, false)}
+                    />
+                  </div>
+                ))}
+              </div>
+            );
+          })}
         </div>
       </div>
     );

@@ -7,10 +7,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:all": "npm test && npm run test:rust",
     "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run build && npm test && npm run test:rust && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && python3 scripts/sync_readme.py --check",
+    "package:macos": "bash scripts/package_macos.sh --build-only",
     "tauri": "tauri",
     "icon": "node scripts/make_icon.mjs"
   },

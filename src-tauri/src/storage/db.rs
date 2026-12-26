@@ -1,8 +1,9 @@
+use crate::clipboard::classifier::classify_text;
 use crate::models::{
     AppSettings, ClipCounts, ClipItem, ClipKind, ClipListQuery, ClipListResponse, Collection,
     NewClip,
 };
-use crate::storage::blobs::{gc_orphan_blobs, total_blob_bytes};
+use crate::storage::blobs::{gc_orphan_blobs, resolve_blob_file, total_blob_bytes};
 use crate::storage::paths::{atomic_write, set_private_dir_perms, set_private_file_perms};
 use chrono::Utc;
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
@@ -28,6 +29,7 @@ impl Database {
 
         let conn = Connection::open(db_path).map_err(|e| format!("open sqlite failed: {e}"))?;
         set_private_file_perms(db_path);
+        let _ = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL");
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|e| e.to_string())?;
         conn.pragma_update(None, "synchronous", "NORMAL")
@@ -297,7 +299,7 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         let item = stmt
-            .query_row(params![id], |r| Self::row_to_clip(r))
+            .query_row(params![id], Self::row_to_clip)
             .optional()
             .map_err(|e| e.to_string())?;
 
@@ -333,22 +335,34 @@ impl Database {
             values.push(Value::Text(app.to_string()));
         }
         if let Some(raw_q) = query.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            // Trigram FTS5 requires >= 3 characters; shorter queries and fallback use LIKE so CJK 1-2 char searches always hit.
-            let char_len = raw_q.chars().count();
-            if self.fts_trigram && char_len >= 3 {
-                let escaped = format!("\"{}\"", raw_q.replace('"', "\"\""));
-                conditions.push(
-                    "c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?)".to_string(),
+            let clean_q = raw_q.replace('\0', "");
+            let clean_q = clean_q.trim();
+            if !clean_q.is_empty() {
+                let like_pattern = format!(
+                    "%{}%",
+                    clean_q
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
                 );
-                values.push(Value::Text(escaped));
-            } else {
-                let pattern = format!("%{}%", raw_q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-                conditions.push(
-                    "(COALESCE(c.text_content, '') LIKE ? ESCAPE '\\' OR COALESCE(c.source_app, '') LIKE ? ESCAPE '\\' OR COALESCE(c.color_hex, '') LIKE ? ESCAPE '\\' OR c.file_paths_json LIKE ? ESCAPE '\\')"
-                        .to_string(),
-                );
-                for _ in 0..4 {
-                    values.push(Value::Text(pattern.clone()));
+                // Trigram FTS5 requires >= 3 characters; also include color_hex LIKE so normalized rgb(...) colors stay searchable at >=3 chars.
+                let char_len = clean_q.chars().count();
+                if self.fts_trigram && char_len >= 3 {
+                    let escaped = format!("\"{}\"", clean_q.replace('"', "\"\""));
+                    conditions.push(
+                        "(c.id IN (SELECT rowid FROM clips_fts WHERE clips_fts MATCH ?) OR COALESCE(c.color_hex, '') LIKE ? ESCAPE '\\')"
+                            .to_string(),
+                    );
+                    values.push(Value::Text(escaped));
+                    values.push(Value::Text(like_pattern));
+                } else {
+                    conditions.push(
+                        "(COALESCE(c.text_content, '') LIKE ? ESCAPE '\\' OR COALESCE(c.source_app, '') LIKE ? ESCAPE '\\' OR COALESCE(c.color_hex, '') LIKE ? ESCAPE '\\' OR c.file_paths_json LIKE ? ESCAPE '\\')"
+                            .to_string(),
+                    );
+                    for _ in 0..4 {
+                        values.push(Value::Text(like_pattern.clone()));
+                    }
                 }
             }
         }
@@ -367,8 +381,9 @@ impl Database {
 
         let limit = query.limit.unwrap_or(200).clamp(1, 2000);
         let offset = query.offset.unwrap_or(0).max(0);
+        // List view only needs truncated previews; full content/HTML/RTF load lazily via get_clip_detail.
         let list_sql = format!(
-            "SELECT c.id, c.kind, c.content_hash, c.text_content, c.html_content, c.rtf_content,
+            "SELECT c.id, c.kind, c.content_hash, SUBSTR(c.text_content, 1, 512), NULL, NULL,
                     c.blob_path, c.thumb_path, c.image_width, c.image_height,
                     c.file_paths_json, c.file_total_bytes, c.color_hex, c.color_rgb,
                     c.source_app, c.source_bundle_id, c.is_pinned, c.copy_count,
@@ -389,9 +404,7 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
 
-        for item in &mut items {
-            item.collection_ids = self.get_clip_collection_ids(item.id)?;
-        }
+        self.load_collection_ids_batch(&mut items)?;
 
         let counts = self.get_counts()?;
         Ok(ClipListResponse {
@@ -456,9 +469,24 @@ impl Database {
         let now = Utc::now().timestamp_millis();
         let char_count = new_text.chars().count() as i64;
         let byte_size = new_text.len() as i64;
+        let classified = classify_text(new_text, false);
         if let Err(e) = self.conn.execute(
-            "UPDATE clips SET text_content = ?1, content_hash = ?2, char_count = ?3, byte_size = ?4, updated_at = ?5 WHERE id = ?6",
-            params![new_text, new_hash, char_count, byte_size, now, id],
+            "UPDATE clips
+             SET kind = ?1, text_content = ?2, html_content = NULL, rtf_content = NULL,
+                 color_hex = ?3, color_rgb = ?4, content_hash = ?5,
+                 char_count = ?6, byte_size = ?7, updated_at = ?8
+             WHERE id = ?9",
+            params![
+                classified.kind.as_str(),
+                new_text,
+                classified.color_hex,
+                classified.color_rgb,
+                new_hash,
+                char_count,
+                byte_size,
+                now,
+                id
+            ],
         ) {
             if e.to_string().contains("UNIQUE constraint failed") {
                 return Err("已存在相同内容的剪贴板条目".to_string());
@@ -473,14 +501,18 @@ impl Database {
         if ids.is_empty() {
             return Ok(0);
         }
+        let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut deleted = 0;
         for id in ids {
-            deleted += self
-                .conn
+            deleted += tx
                 .execute("DELETE FROM clips WHERE id = ?1", params![id])
                 .map_err(|e| e.to_string())?;
         }
+        tx.commit().map_err(|e| e.to_string())?;
         self.gc_blobs();
+        if deleted >= 10 {
+            self.vacuum_and_checkpoint();
+        }
         Ok(deleted)
     }
 
@@ -492,7 +524,14 @@ impl Database {
         };
         let n = self.conn.execute(sql, []).map_err(|e| e.to_string())?;
         self.gc_blobs();
+        self.vacuum_and_checkpoint();
         Ok(n)
+    }
+
+    fn vacuum_and_checkpoint(&self) {
+        if self.db_path != Path::new(":memory:") {
+            let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA incremental_vacuum(200);");
+        }
     }
 
     pub fn enforce_retention(&self, settings: &AppSettings) -> Result<usize, String> {
@@ -635,16 +674,46 @@ impl Database {
     }
 
     pub fn set_clip_collections(&self, clip_id: i64, collection_ids: &[i64]) -> Result<(), String> {
-        self.conn
-            .execute("DELETE FROM clip_collections WHERE clip_id = ?1", params![clip_id])
+        let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM clip_collections WHERE clip_id = ?1", params![clip_id])
             .map_err(|e| e.to_string())?;
         for col_id in collection_ids {
-            self.conn
-                .execute(
-                    "INSERT OR IGNORE INTO clip_collections(clip_id, collection_id) VALUES (?1, ?2)",
-                    params![clip_id, col_id],
-                )
+            tx.execute(
+                "INSERT INTO clip_collections(clip_id, collection_id) VALUES (?1, ?2)",
+                params![clip_id, col_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn load_collection_ids_batch(&self, items: &mut [ClipItem]) -> Result<(), String> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let mut by_id: std::collections::HashMap<i64, Vec<i64>> = std::collections::HashMap::new();
+        for chunk in items.chunks(500) {
+            let placeholders = std::iter::repeat("?").take(chunk.len()).collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "SELECT clip_id, collection_id FROM clip_collections WHERE clip_id IN ({placeholders}) ORDER BY collection_id ASC"
+            );
+            let params: Vec<Value> = chunk.iter().map(|i| Value::Integer(i.id)).collect();
+            let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params_from_iter(params.iter()), |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                })
                 .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (clip_id, col_id) = row.map_err(|e| e.to_string())?;
+                by_id.entry(clip_id).or_default().push(col_id);
+            }
+        }
+        for item in items.iter_mut() {
+            if let Some(cols) = by_id.remove(&item.id) {
+                item.collection_ids = cols;
+            }
         }
         Ok(())
     }
@@ -663,7 +732,11 @@ impl Database {
     }
 
     pub fn storage_numbers(&self) -> (u64, u64, i64, i64, i64) {
-        let db_bytes = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        let mut db_bytes = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        if self.db_path != Path::new(":memory:") {
+            let wal_path = PathBuf::from(format!("{}-wal", self.db_path.to_string_lossy()));
+            db_bytes += fs::metadata(wal_path).map(|m| m.len()).unwrap_or(0);
+        }
         let blob_bytes = total_blob_bytes(&self.blobs_dir);
         let total_items = self
             .conn
@@ -681,20 +754,35 @@ impl Database {
     }
 
     pub fn export_json(&self, path: &Path) -> Result<usize, String> {
-        let resp = self.list_clips(&ClipListQuery {
-            limit: Some(100_000),
-            ..Default::default()
-        })?;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT c.id, c.kind, c.content_hash, c.text_content, c.html_content, c.rtf_content,
+                        c.blob_path, c.thumb_path, c.image_width, c.image_height,
+                        c.file_paths_json, c.file_total_bytes, c.color_hex, c.color_rgb,
+                        c.source_app, c.source_bundle_id, c.is_pinned, c.copy_count,
+                        c.char_count, c.created_at, c.updated_at, c.byte_size
+                 FROM clips c
+                 ORDER BY c.is_pinned DESC, c.updated_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut items: Vec<ClipItem> = stmt
+            .query_map([], Self::row_to_clip)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        self.load_collection_ids_batch(&mut items)?;
+
         let collections = self.list_collections()?;
         let payload = serde_json::json!({
             "version": 1,
             "exportedAt": Utc::now().to_rfc3339(),
             "collections": collections,
-            "clips": resp.items,
+            "clips": items,
         });
         let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
         atomic_write(path, &bytes).map_err(|e| e.to_string())?;
-        Ok(resp.items.len())
+        Ok(items.len())
     }
 
     pub fn import_json(&self, path: &Path) -> Result<usize, String> {
@@ -721,11 +809,22 @@ impl Database {
             }
         }
 
+        let tx = self.conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut imported = 0usize;
         for c in clips {
-            let Ok(item) = serde_json::from_value::<ClipItem>(c.clone()) else {
+            let Ok(mut item) = serde_json::from_value::<ClipItem>(c.clone()) else {
                 continue;
             };
+            // Drop dangling image blob references whose files are absent on this machine.
+            if let Some(rel) = item.blob_path.as_deref() {
+                if resolve_blob_file(&self.blobs_dir, rel).is_none() {
+                    item.blob_path = None;
+                    item.thumb_path = None;
+                    if item.kind == ClipKind::Image {
+                        continue;
+                    }
+                }
+            }
             let new_clip = NewClip {
                 kind: item.kind,
                 content_hash: item.content_hash,
@@ -761,12 +860,19 @@ impl Database {
                                 merged.push(cid);
                             }
                         }
-                        let _ = self.set_clip_collections(saved.id, &merged);
+                        let _ = tx.execute("DELETE FROM clip_collections WHERE clip_id = ?1", params![saved.id]);
+                        for cid in merged {
+                            let _ = tx.execute(
+                                "INSERT OR IGNORE INTO clip_collections(clip_id, collection_id) VALUES (?1, ?2)",
+                                params![saved.id, cid],
+                            );
+                        }
                     }
                 }
                 imported += 1;
             }
         }
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(imported)
     }
 
@@ -874,9 +980,11 @@ mod tests {
         db.upsert_clip(&sample_clip("n1", "normal 1", ClipKind::Text)).unwrap();
         db.upsert_clip(&sample_clip("n2", "normal 2", ClipKind::Text)).unwrap();
 
-        let mut settings = AppSettings::default();
-        settings.max_history_items = 1;
-        settings.retention_days = 0;
+        let settings = AppSettings {
+            max_history_items: 1,
+            retention_days: 0,
+            ..Default::default()
+        };
 
         let pruned = db.enforce_retention(&settings).unwrap();
         assert_eq!(pruned, 1);
@@ -910,6 +1018,58 @@ mod tests {
         assert_eq!(list2.total, 1);
         assert!(list2.items[0].is_pinned);
         assert_eq!(list2.items[0].collection_ids, vec![cols2[0].id]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fts_special_chars_nul_and_color_search_stay_consistent() {
+        let dir = std::env::temp_dir().join(format!("whitepaste-fts-{}", uuid::Uuid::new_v4()));
+        let db = Database::open_in_memory(&dir).unwrap();
+        let mut color_clip = sample_clip("rgb1", "rgb(10, 132, 255)", ClipKind::Color);
+        color_clip.color_hex = Some("#0A84FF".to_string());
+        color_clip.color_rgb = Some("rgb(10, 132, 255)".to_string());
+        db.upsert_clip(&color_clip).unwrap();
+        db.upsert_clip(&sample_clip("sym1", "price 100%_\\ \"quoted\" (a:b)*", ClipKind::Text)).unwrap();
+
+        for q in ["\"'*():-^", "OR NOT NEAR", "\"\"\"", "foo\0bar", "100%_\\"] {
+            let r = db.list_clips(&ClipListQuery { search: Some(q.to_string()), ..Default::default() });
+            assert!(r.is_ok(), "query {q:?} must never fail: {:?}", r.err());
+        }
+        let short_hex = db.list_clips(&ClipListQuery { search: Some("#0A".to_string()), ..Default::default() }).unwrap();
+        let long_hex = db.list_clips(&ClipListQuery { search: Some("#0A8".to_string()), ..Default::default() }).unwrap();
+        assert_eq!(short_hex.total, 1);
+        assert_eq!(long_hex.total, 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_import_handles_2500_clips_without_truncation_and_rolls_back_bad_fk() {
+        let dir = std::env::temp_dir().join(format!("whitepaste-2500-{}", uuid::Uuid::new_v4()));
+        let backup_path = dir.join("big.json");
+        let db1 = Database::open_in_memory(&dir.join("b1")).unwrap();
+        for i in 0..2500 {
+            db1.upsert_clip(&sample_clip(&format!("h{i}"), &format!("clip body {i}"), ClipKind::Text)).unwrap();
+        }
+        assert_eq!(db1.export_json(&backup_path).unwrap(), 2500);
+        let db2 = Database::open_in_memory(&dir.join("b2")).unwrap();
+        assert_eq!(db2.import_json(&backup_path).unwrap(), 2500);
+
+        let col = db1.create_collection("Keep", "#0A84FF", "folder").unwrap();
+        let clip = db1.list_clips(&ClipListQuery { limit: Some(1), ..Default::default() }).unwrap().items.pop().unwrap();
+        db1.set_clip_collections(clip.id, &[col.id]).unwrap();
+        assert!(db1.set_clip_collections(clip.id, &[col.id, 999_999]).is_err());
+        assert_eq!(db1.get_clip_collection_ids(clip.id).unwrap(), vec![col.id]);
+
+        let mut rich = sample_clip("rich1", "hello", ClipKind::RichText);
+        rich.html_content = Some("<b>old</b>".to_string());
+        rich.rtf_content = Some("{\\rtf old}".to_string());
+        let saved_rich = db1.upsert_clip(&rich).unwrap();
+        let updated = db1.update_clip_text(saved_rich.id, "https://tauri.app", "hash-url").unwrap();
+        assert_eq!(updated.kind, ClipKind::Link);
+        assert!(updated.html_content.is_none());
+        assert!(updated.rtf_content.is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

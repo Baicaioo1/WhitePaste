@@ -63,13 +63,25 @@ pub fn resolve_app_paths() -> AppPaths {
     }
 }
 
-/// Exclude the clipboard data directory from macOS Time Machine backups.
+/// Exclude the clipboard data directory from macOS Time Machine backups once off the main thread.
 pub fn exclude_from_backup(path: &Path) {
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("/usr/bin/tmutil")
-            .args(["addexclusion", &path.to_string_lossy()])
-            .status();
+        let marker = path.join(".tm_excluded");
+        if marker.exists() {
+            return;
+        }
+        let target = path.to_path_buf();
+        let _ = thread::Builder::new()
+            .name("whitepaste-tmutil".to_string())
+            .spawn(move || {
+                let status = std::process::Command::new("/usr/bin/tmutil")
+                    .args(["addexclusion", &target.to_string_lossy()])
+                    .status();
+                if status.map(|s| s.success()).unwrap_or(false) {
+                    let _ = fs::write(marker, b"1");
+                }
+            });
     }
     #[cfg(not(target_os = "macos"))]
     let _ = path;

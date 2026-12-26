@@ -1,85 +1,46 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export PATH="$HOME/.cargo/bin:$PATH"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-RAW_TAG="${1:-v1.0.1}"
-TAG="v${RAW_TAG#v}"
-VERSION="${TAG#v}"
 REPO="${GITHUB_REPO:-Baicaioo1/WhitePaste}"
+OUT_DIR="$ROOT_DIR/release-out"
+EXTRA_ARGS=()
+RAW_TAG=""
+BUILD_ONLY=0
 
-echo "==> Building WhitePaste ${TAG} (macOS)..."
-mkdir -p src-tauri/target
-touch src-tauri/target/.metadata_never_index
-npm ci
-npm run typecheck
-npm test
-cargo test --manifest-path src-tauri/Cargo.toml
-npm run tauri build -- --bundles app,dmg
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --build-only) BUILD_ONLY=1; EXTRA_ARGS+=("$1") ;;
+    --clean) EXTRA_ARGS+=("$1") ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      exit 2
+      ;;
+    *) RAW_TAG="$1" ;;
+  esac
+  shift
+done
 
-DMG_SRC="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)"
-if [[ -z "${DMG_SRC}" ]]; then
-  echo "ERROR: DMG output not found" >&2
-  exit 1
+bash "$ROOT_DIR/scripts/package_macos.sh" --out-dir "$OUT_DIR" "${EXTRA_ARGS[@]}" ${RAW_TAG:+"$RAW_TAG"}
+
+if [[ "$BUILD_ONLY" == "1" ]]; then
+  exit 0
 fi
 
-mkdir -p dist
-DMG_OUT="dist/WhitePaste-v${VERSION}-macos.dmg"
-PKG_OUT="dist/WhitePaste-v${VERSION}-macos.pkg"
-cp -f "$DMG_SRC" "$DMG_OUT"
-
-BUNDLE_APP="src-tauri/target/release/bundle/macos/WhitePaste.app"
-if [[ ! -d "$BUNDLE_APP" ]]; then
-  echo "ERROR: Expected app bundle missing at $BUNDLE_APP" >&2
-  exit 1
-fi
-
-# Build non-relocatable macOS .pkg targeting /Applications so Installer.app always overwrites in place.
-PKG_STAGE="$(mktemp -d)"
-PKG_ROOT="$PKG_STAGE/root"
-PKG_PLIST="$PKG_STAGE/component.plist"
-mkdir -p "$PKG_ROOT"
-/usr/bin/ditto "$BUNDLE_APP" "$PKG_ROOT/WhitePaste.app"
-/usr/bin/xattr -cr "$PKG_ROOT/WhitePaste.app"
-pkgbuild --analyze --root "$PKG_ROOT" "$PKG_PLIST"
-python3 - "$PKG_PLIST" << 'PYEOF'
-import plistlib, sys
-p = sys.argv[1]
-with open(p, "rb") as f:
-    data = plistlib.load(f)
-for item in data:
-    if isinstance(item, dict):
-        item["BundleIsRelocatable"] = False
-with open(p, "wb") as f:
-    plistlib.dump(data, f)
-PYEOF
-pkgbuild \
-  --root "$PKG_ROOT" \
-  --component-plist "$PKG_PLIST" \
-  --identifier com.baicai.whitepaste \
-  --version "${VERSION}" \
-  --install-location /Applications \
-  "$PKG_OUT"
-rm -rf "$PKG_STAGE"
-
-# Verify xar! magic header on generated .pkg
-python3 - "$PKG_OUT" << 'PYEOF'
-import sys
-with open(sys.argv[1], "rb") as f:
-    magic = f.read(4)
-assert magic == b"xar!", f"Invalid pkg header: {magic!r}"
-print("Verified xar! header:", sys.argv[1])
-PYEOF
+VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["version"].strip())')"
+TAG="v${VERSION}"
+DMG_OUT="$OUT_DIR/WhitePaste-${TAG}-macos.dmg"
+PKG_OUT="$OUT_DIR/WhitePaste-${TAG}-macos.pkg"
 
 TMP_SUMS="$(mktemp -d)"
 trap 'rm -rf "$TMP_SUMS"' EXIT
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   gh release download "$TAG" -p SHA256SUMS.txt --repo "$REPO" -D "$TMP_SUMS" >/dev/null 2>&1 || true
 fi
-(cd dist && shasum -a 256 "$(basename "$DMG_OUT")" "$(basename "$PKG_OUT")" > "$TMP_SUMS/new.txt")
-python3 - "$TMP_SUMS/SHA256SUMS.txt" "$TMP_SUMS/new.txt" "dist/SHA256SUMS.txt" << 'PYEOF'
+cp -f "$OUT_DIR/SHA256SUMS.txt" "$TMP_SUMS/new.txt"
+python3 - "$TMP_SUMS/SHA256SUMS.txt" "$TMP_SUMS/new.txt" "$OUT_DIR/SHA256SUMS.txt" << 'PYEOF'
 import pathlib, sys
 entries = {}
 for p in sys.argv[1:3]:
@@ -97,20 +58,10 @@ pathlib.Path(sys.argv[3]).write_text(
     encoding="utf-8",
 )
 PYEOF
-rm -rf "$TMP_SUMS"
-trap - EXIT
-cat dist/SHA256SUMS.txt
-
-# Unregister and remove the intermediate bundle so Spotlight/LaunchServices never lists a duplicate app.
-LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-if [[ -d "$BUNDLE_APP" ]]; then
-  "$LSREG" -u "$ROOT_DIR/$BUNDLE_APP" >/dev/null 2>&1 || true
-  rm -rf "$BUNDLE_APP"
-fi
 
 echo "==> Uploading macOS artifacts to ${REPO} Release ${TAG}..."
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-  gh release upload "$TAG" "$DMG_OUT" "$PKG_OUT" dist/SHA256SUMS.txt --repo "$REPO" --clobber
+  gh release upload "$TAG" "$DMG_OUT" "$PKG_OUT" "$OUT_DIR/SHA256SUMS.txt" --repo "$REPO" --clobber
 else
   NOTES_TMP="$(mktemp)"
   python3 - "$VERSION" "$NOTES_TMP" << 'PYEOF'
@@ -124,11 +75,9 @@ pathlib.Path(out_path).write_text(
     encoding="utf-8",
 )
 PYEOF
-  gh release create "$TAG" "$DMG_OUT" "$PKG_OUT" dist/SHA256SUMS.txt \
+  gh release create "$TAG" "$DMG_OUT" "$PKG_OUT" "$OUT_DIR/SHA256SUMS.txt" \
     --repo "$REPO" \
     --title "WhitePaste ${TAG}" \
     --notes-file "$NOTES_TMP"
   rm -f "$NOTES_TMP"
 fi
-
-echo "==> Done: https://github.com/${REPO}/releases/tag/${TAG}"

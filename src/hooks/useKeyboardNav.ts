@@ -5,6 +5,8 @@ import { api } from "../lib/tauri";
 export function useKeyboardNav(searchInputRef: React.RefObject<HTMLInputElement | null>) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Never hijack Enter/Escape/Arrows while confirming CJK/IME composition.
+      if (e.isComposing || e.keyCode === 229) return;
       const st = useAppStore.getState();
       const target = e.target as HTMLElement | null;
       const isEditing =
@@ -34,7 +36,9 @@ export function useKeyboardNav(searchInputRef: React.RefObject<HTMLInputElement 
       // Esc unwinds layers cleanly
       if (e.key === "Escape") {
         e.preventDefault();
-        if (st.quickLookOpen) {
+        if (st.permissionGuideOpen) {
+          void st.dismissPermissionGuide();
+        } else if (st.quickLookOpen) {
           st.setQuickLookOpen(false);
         } else if (st.updateModalOpen) {
           st.setUpdateModalOpen(false);
@@ -50,7 +54,7 @@ export function useKeyboardNav(searchInputRef: React.RefObject<HTMLInputElement 
         return;
       }
 
-      if (st.settingsOpen || st.updateModalOpen) return;
+      if (st.settingsOpen || st.updateModalOpen || st.permissionGuideOpen || st.quickLookOpen) return;
 
       // Cmd/Ctrl + 1..9 -> Instant quick paste
       if (mod && e.key >= "1" && e.key <= "9") {

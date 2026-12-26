@@ -9,35 +9,69 @@ import {
   CornerDownLeft,
   Check,
 } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "../store/useAppStore";
+import { api } from "../lib/tauri";
 import { applyTextTransform, formatBytes, type TransformKind } from "../lib/transforms";
 import { tFor } from "../lib/i18n";
 
 export function InspectorPanel() {
   const {
-    clips,
-    selectedId,
+    item,
     collections,
-    blobCache,
-    settings,
+    thumbUrl,
+    language,
     pasteSelected,
     updateClipText,
     togglePin,
     deleteSelected,
     toggleClipCollection,
     setQuickLookOpen,
+    loadBlobPreview,
     pushToast,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => {
+      const cur = s.clips.find((c) => c.id === s.selectedId) ?? null;
+      return {
+        item: cur,
+        collections: s.collections,
+        thumbUrl: cur?.thumbPath ? s.blobCache[cur.thumbPath] : undefined,
+        language: s.settings?.language,
+        pasteSelected: s.pasteSelected,
+        updateClipText: s.updateClipText,
+        togglePin: s.togglePin,
+        deleteSelected: s.deleteSelected,
+        toggleClipCollection: s.toggleClipCollection,
+        setQuickLookOpen: s.setQuickLookOpen,
+        loadBlobPreview: s.loadBlobPreview,
+        pushToast: s.pushToast,
+      };
+    })
+  );
 
-  const t = tFor(settings?.language ?? "zh-CN");
-  const item = clips.find((c) => c.id === selectedId) ?? null;
+  const t = tFor(language ?? "zh-CN");
   const [draft, setDraft] = useState("");
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
     setDraft(item?.textContent ?? "");
     setDirty(false);
-  }, [item?.id, item?.textContent]);
+    if (!item) return;
+    if (item.kind === "image" && item.thumbPath && !thumbUrl) {
+      void loadBlobPreview(item.thumbPath);
+    }
+    if (item.kind !== "image" && item.kind !== "file" && item.charCount > (item.textContent?.length ?? 0)) {
+      let cancelled = false;
+      void api.getClipDetail(item.id).then((detail) => {
+        if (!cancelled && detail?.textContent != null) {
+          setDraft(detail.textContent);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [item?.id, item?.textContent, item?.charCount, item?.kind, item?.thumbPath, thumbUrl, loadBlobPreview]);
 
   if (!item) {
     return (
@@ -55,7 +89,6 @@ export function InspectorPanel() {
   }
 
   const isTextEditable = item.kind !== "image" && item.kind !== "file";
-  const thumbUrl = item.thumbPath ? blobCache[item.thumbPath] : undefined;
 
   const runTransform = (kind: TransformKind) => {
     const res = applyTextTransform(draft, kind);

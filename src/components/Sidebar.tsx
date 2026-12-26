@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   Layers,
   Pin,
@@ -29,10 +30,23 @@ export function Sidebar() {
     createCollection,
     deleteCollection,
     dockMode,
-    settings,
-  } = useAppStore();
+    language,
+  } = useAppStore(
+    useShallow((s) => ({
+      counts: s.counts,
+      filter: s.filter,
+      setFilter: s.setFilter,
+      collections: s.collections,
+      activeCollectionId: s.activeCollectionId,
+      setActiveCollection: s.setActiveCollection,
+      createCollection: s.createCollection,
+      deleteCollection: s.deleteCollection,
+      dockMode: s.dockMode,
+      language: s.settings?.language,
+    }))
+  );
 
-  const t = tFor(settings?.language ?? "zh-CN");
+  const t = tFor(language ?? "zh-CN");
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(COLLECTION_COLORS[0]);

@@ -1,19 +1,55 @@
+import { useEffect, useState } from "react";
 import { X, CornerDownLeft, Copy } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { useAppStore } from "../store/useAppStore";
+import { api } from "../lib/tauri";
 import { tFor } from "../lib/i18n";
 import { formatBytes } from "../lib/transforms";
 
 export function QuickLookModal() {
-  const { quickLookOpen, setQuickLookOpen, clips, selectedId, blobCache, settings, pasteSelected } =
-    useAppStore();
+  const { quickLookOpen, setQuickLookOpen, item, fullImg, thumbImg, language, pasteSelected, loadBlobPreview } =
+    useAppStore(
+      useShallow((s) => {
+        const cur = s.quickLookOpen && s.selectedId != null
+          ? s.clips.find((c) => c.id === s.selectedId) ?? null
+          : null;
+        return {
+          quickLookOpen: s.quickLookOpen,
+          setQuickLookOpen: s.setQuickLookOpen,
+          item: cur,
+          fullImg: cur?.blobPath ? s.blobCache[cur.blobPath] : undefined,
+          thumbImg: cur?.thumbPath ? s.blobCache[cur.thumbPath] : undefined,
+          language: s.settings?.language,
+          pasteSelected: s.pasteSelected,
+          loadBlobPreview: s.loadBlobPreview,
+        };
+      })
+    );
+  const [fullText, setFullText] = useState<string | null>(null);
 
-  if (!quickLookOpen || selectedId == null) return null;
-  const item = clips.find((c) => c.id === selectedId);
-  if (!item) return null;
+  useEffect(() => {
+    if (!quickLookOpen || !item) {
+      setFullText(null);
+      return;
+    }
+    if (item.kind === "image" && item.blobPath && !fullImg) {
+      void loadBlobPreview(item.blobPath);
+    }
+    if (item.kind !== "image" && item.kind !== "file" && item.charCount > (item.textContent?.length ?? 0)) {
+      let cancelled = false;
+      void api.getClipDetail(item.id).then((detail) => {
+        if (!cancelled && detail?.textContent != null) setFullText(detail.textContent);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    setFullText(null);
+  }, [quickLookOpen, item?.id, item?.kind, item?.blobPath, item?.charCount, item?.textContent?.length, fullImg, loadBlobPreview]);
 
-  const t = tFor(settings?.language ?? "zh-CN");
-  const fullImg = item.blobPath ? blobCache[item.blobPath] : undefined;
-  const thumbImg = item.thumbPath ? blobCache[item.thumbPath] : undefined;
+  if (!quickLookOpen || !item) return null;
+
+  const t = tFor(language ?? "zh-CN");
   const displayImg = fullImg || thumbImg;
 
   return (
@@ -107,7 +143,7 @@ export function QuickLookModal() {
               }`}
               style={{ color: "var(--fg)" }}
             >
-              {item.textContent}
+              {fullText ?? item.textContent}
             </pre>
           )}
         </div>

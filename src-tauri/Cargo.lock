@@ -5087,7 +5087,6 @@ dependencies = [
  "tauri-plugin-liquid-glass",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
- "thiserror 2.0.24",
  "tokio",
  "url",
  "uuid",

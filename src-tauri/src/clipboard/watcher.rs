@@ -15,15 +15,25 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const MAX_GUARD_ENTRIES: usize = 8;
+const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_IMAGE_PIXELS: u64 = 32_000_000;
+const MAX_IMAGE_RGBA_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Clone, Default)]
 pub struct SelfWriteGuard {
-    inner: Arc<Mutex<Option<(String, Instant)>>>,
+    inner: Arc<Mutex<Vec<(String, Instant)>>>,
 }
 
 impl SelfWriteGuard {
     pub fn mark(&self, hash: String) {
         if let Ok(mut guard) = self.inner.lock() {
-            *guard = Some((hash, Instant::now() + Duration::from_millis(1600)));
+            let now = Instant::now();
+            guard.retain(|(_, exp)| now <= *exp);
+            if guard.len() >= MAX_GUARD_ENTRIES {
+                guard.remove(0);
+            }
+            guard.push((hash, now + Duration::from_millis(1600)));
         }
     }
 
@@ -31,16 +41,9 @@ impl SelfWriteGuard {
         let Ok(mut guard) = self.inner.lock() else {
             return false;
         };
-        if let Some((expected, expires)) = guard.as_ref() {
-            if Instant::now() > *expires {
-                *guard = None;
-                return false;
-            }
-            if expected == hash {
-                return true;
-            }
-        }
-        false
+        let now = Instant::now();
+        guard.retain(|(_, exp)| now <= *exp);
+        guard.iter().any(|(expected, _)| expected == hash)
     }
 }
 
@@ -50,6 +53,7 @@ enum CaptureJob {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
+        hash: String,
         source_app: Option<String>,
         source_bundle_id: Option<String>,
     },
@@ -135,22 +139,26 @@ impl ClipboardHandler for WatcherHandler {
         if self.ctx.has(ContentFormat::Image) {
             if let Ok(img) = self.ctx.get_image() {
                 let (w, h) = img.get_size();
-                if w > 0 && h > 0 {
+                let pixels = (w as u64).saturating_mul(h as u64);
+                if w > 0 && h > 0 && pixels <= MAX_IMAGE_PIXELS {
                     if let Ok(rgba_img) = img.get_dynamic_image() {
                         let rgba = rgba_img.to_rgba8();
                         let raw = rgba.into_raw();
-                        let hash = sha256_hex(&raw);
-                        if self.guard.should_skip(&hash) {
+                        if raw.len() <= MAX_IMAGE_RGBA_BYTES {
+                            let hash = sha256_hex(&raw);
+                            if self.guard.should_skip(&hash) {
+                                return;
+                            }
+                            let _ = self.tx.try_send(CaptureJob::ImageRgba {
+                                width: w,
+                                height: h,
+                                rgba: raw,
+                                hash,
+                                source_app,
+                                source_bundle_id,
+                            });
                             return;
                         }
-                        let _ = self.tx.try_send(CaptureJob::ImageRgba {
-                            width: w,
-                            height: h,
-                            rgba: raw,
-                            source_app,
-                            source_bundle_id,
-                        });
-                        return;
                     }
                 }
             }
@@ -158,13 +166,21 @@ impl ClipboardHandler for WatcherHandler {
 
         if self.ctx.has(ContentFormat::Text) {
             if let Ok(text) = self.ctx.get_text() {
-                if !text.is_empty() && !text.trim().is_empty() {
+                if !text.is_empty() && text.len() <= MAX_TEXT_BYTES && !text.trim().is_empty() {
                     let hash = sha256_hex(text.as_bytes());
                     if self.guard.should_skip(&hash) {
                         return;
                     }
-                    let html = self.ctx.get_html().ok().filter(|s| !s.is_empty());
-                    let rtf = self.ctx.get_rich_text().ok().filter(|s| !s.is_empty());
+                    let html = self
+                        .ctx
+                        .get_html()
+                        .ok()
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_TEXT_BYTES);
+                    let rtf = self
+                        .ctx
+                        .get_rich_text()
+                        .ok()
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_TEXT_BYTES);
                     let classified = classify_text(&text, html.is_some() || rtf.is_some());
                     let byte_size = text.len() as i64;
                     let _ = self.tx.try_send(CaptureJob::Clip(NewClip {
@@ -198,7 +214,7 @@ pub fn start_clipboard_watcher(
     guard: SelfWriteGuard,
     on_saved: impl Fn(i64) + Send + 'static,
 ) -> Option<WatcherShutdown> {
-    let (tx, rx) = sync_channel::<CaptureJob>(64);
+    let (tx, rx) = sync_channel::<CaptureJob>(8);
 
     // Background worker handles image encoding, blob I/O, SQLite upsert, and retention pruning off the watcher thread.
     let worker_db = db.clone();
@@ -213,9 +229,10 @@ pub fn start_clipboard_watcher(
                         width,
                         height,
                         rgba,
+                        hash,
                         source_app,
                         source_bundle_id,
-                    } => match store_image_rgba(&blobs_dir, width, height, &rgba) {
+                    } => match store_image_rgba(&blobs_dir, width, height, rgba, Some(hash)) {
                         Ok(stored) => NewClip {
                             kind: crate::models::ClipKind::Image,
                             content_hash: stored.content_hash,
@@ -328,4 +345,19 @@ pub fn write_files_to_clipboard(files: &[String], guard: &SelfWriteGuard) -> Res
     guard.mark(sha256_hex(hash_src.as_bytes()));
     let ctx = ClipboardContext::new().map_err(|e| e.to_string())?;
     ctx.set_files(files.to_vec()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_write_guard_tracks_multiple_recent_hashes() {
+        let g = SelfWriteGuard::default();
+        g.mark("hash-a".to_string());
+        g.mark("hash-b".to_string());
+        assert!(g.should_skip("hash-a"));
+        assert!(g.should_skip("hash-b"));
+        assert!(!g.should_skip("hash-c"));
+    }
 }

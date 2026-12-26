@@ -9,7 +9,7 @@ rust-version = "1.80"
 
 [lib]
 name = "whitepaste_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -37,7 +37,6 @@ futures-util = "0.3"
 tokio = { version = "1", features = ["sync", "time", "fs", "io-util"] }
 base64 = "0.22"
 url = "2"
-thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
 regex = "1"
@@ -46,12 +45,11 @@ regex = "1"
 tauri-plugin-liquid-glass = "0.1"
 window-vibrancy = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSDictionary", "NSUserDefaults", "NSArray"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSUserDefaults", "NSArray"] }
 objc2-app-kit = { version = "0.3", features = [
     "NSWorkspace",
     "NSRunningApplication",
     "NSWindow",
-    "NSView",
     "NSApplication",
 ] }
 
@@ -65,9 +63,17 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_DataExchange",
 ] }
 
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 panic = "abort"
 codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = "s"
 strip = true
+
+[profile.dist]
+inherits = "release"
+lto = true
+codegen-units = 1

@@ -1,3 +1,4 @@
+import { memo, useEffect } from "react";
 import {
   Pin,
   Link2,
@@ -9,6 +10,7 @@ import {
   Copy,
   Trash2,
 } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import type { ClipItem } from "../types";
 import { extractDomain, formatBytes, formatRelativeTime, isMacPlatform } from "../lib/transforms";
 import { useAppStore } from "../store/useAppStore";
@@ -33,7 +35,7 @@ const KIND_META = {
   code: { labelZh: "代码", labelEn: "Code", icon: Code2, tint: "rgba(6,182,212,0.20)", fg: "#22d3ee" },
 } as const;
 
-export function ClipCard({
+export const ClipCard = memo(function ClipCard({
   item,
   index,
   selected,
@@ -42,12 +44,27 @@ export function ClipCard({
   onClick,
   onDoubleClick,
 }: ClipCardProps) {
-  const { blobCache, settings, togglePin, pasteSelected, deleteSelected, collections } = useAppStore();
-  const isZh = (settings?.language ?? "zh-CN") !== "en";
+  const thumbUrl = useAppStore((s) => (item.thumbPath ? s.blobCache[item.thumbPath] : undefined));
+  const { language, togglePin, pasteSelected, deleteSelected, loadBlobPreview, collections } =
+    useAppStore(
+      useShallow((s) => ({
+        language: s.settings?.language,
+        togglePin: s.togglePin,
+        pasteSelected: s.pasteSelected,
+        deleteSelected: s.deleteSelected,
+        loadBlobPreview: s.loadBlobPreview,
+        collections: s.collections,
+      }))
+    );
+  useEffect(() => {
+    if (item.kind === "image" && item.thumbPath && !thumbUrl) {
+      void loadBlobPreview(item.thumbPath);
+    }
+  }, [item.kind, item.thumbPath, thumbUrl, loadBlobPreview]);
+  const isZh = (language ?? "zh-CN") !== "en";
   const isMac = isMacPlatform();
   const meta = KIND_META[item.kind];
   const Icon = meta.icon;
-  const thumbUrl = item.thumbPath ? blobCache[item.thumbPath] : undefined;
   const domain = item.kind === "link" && item.textContent ? extractDomain(item.textContent) : null;
   const itemCols = collections.filter((c) => item.collectionIds.includes(c.id));
 
@@ -287,4 +304,4 @@ export function ClipCard({
       )}
     </div>
   );
-}
+});

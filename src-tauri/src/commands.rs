@@ -30,6 +30,7 @@ pub struct AppState {
     pub update_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     pub last_downloaded_update: Arc<Mutex<Option<PathBuf>>>,
     pub watcher_shutdown: Arc<Mutex<Option<clipboard_rs::WatcherShutdown>>>,
+    pub allow_exit: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -103,11 +104,17 @@ pub fn paste_clip(
         });
     }
 
+    let front = state.last_frontmost.lock().ok().and_then(|g| g.clone());
+    #[cfg(target_os = "windows")]
+    if let Some(target) = front.as_ref() {
+        platform::restore_frontmost_app(target);
+    }
+
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
     }
 
-    let front = state.last_frontmost.lock().ok().and_then(|g| g.clone());
+    #[cfg(not(target_os = "windows"))]
     if let Some(target) = front.as_ref() {
         platform::restore_frontmost_app(target);
     }
@@ -280,8 +287,10 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 pub fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    new_settings: AppSettings,
+    mut new_settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    new_settings.max_history_items = new_settings.max_history_items.clamp(100, 20_000);
+    new_settings.retention_days = new_settings.retention_days.clamp(0, 3650);
     let (old_shortcut, old_theme, old_autostart) = {
         let cur = state.settings.lock().map_err(|e| e.to_string())?;
         (cur.shortcut.clone(), cur.theme, cur.launch_at_login)
@@ -614,6 +623,7 @@ pub fn ignore_obsolete_update_pkgs() -> Result<Vec<String>, String> {
 
 #[tauri::command]
 pub fn quit_for_installer(app: AppHandle, state: State<'_, AppState>) {
+    state.allow_exit.store(true, Ordering::SeqCst);
     if let Ok(mut slot) = state.watcher_shutdown.lock() {
         if let Some(shutdown) = slot.take() {
             shutdown.stop();

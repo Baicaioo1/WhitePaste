@@ -243,12 +243,11 @@ pub fn pick_matching_asset_for_os(assets: &[Value], os: &str) -> MatchedAssets {
                         .as_deref()
                         .map(|n| n.to_lowercase().ends_with(".pkg"))
                         .unwrap_or(false)
+                    && (out.asset_name.is_none() || is_dmg)
                 {
-                    if out.asset_name.is_none() || is_dmg {
-                        out.asset_name = Some(name.to_string());
-                        out.asset_url = Some(dl.to_string());
-                        out.asset_size = size;
-                    }
+                    out.asset_name = Some(name.to_string());
+                    out.asset_url = Some(dl.to_string());
+                    out.asset_size = size;
                 }
             }
             "windows" => {
@@ -258,11 +257,7 @@ pub fn pick_matching_asset_for_os(assets: &[Value], os: &str) -> MatchedAssets {
                     continue;
                 }
                 let is_setup = lower.ends_with("-setup.exe") || lower.ends_with("setup.exe");
-                if is_setup {
-                    out.asset_name = Some(name.to_string());
-                    out.asset_url = Some(dl.to_string());
-                    out.asset_size = size;
-                } else if lower.ends_with(".exe") && out.asset_name.is_none() {
+                if is_setup || (lower.ends_with(".exe") && out.asset_name.is_none()) {
                     out.asset_name = Some(name.to_string());
                     out.asset_url = Some(dl.to_string());
                     out.asset_size = size;
