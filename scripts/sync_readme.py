@@ -31,18 +31,35 @@ def replace_block(src: str, name: str, content: str) -> str:
 
 
 def build_zh_readme(src: str, ver: str, date: str, notes: str) -> str:
-    date_part = f" （{date}）" if date else ""
+    date_part = f"（{date}）" if date else ""
+    base = f"https://github.com/Baicaioo1/WhitePaste/releases/download/v{ver}"
     badges = "\n".join([
         "<p>",
-        f'  <a href="https://github.com/Baicaioo1/WhitePaste/releases/tag/v{ver}"><img src="https://img.shields.io/badge/release-v{ver}-38BDF8?style=flat-square&labelColor=0F172A" alt="Release v{ver}" /></a>',
-        '  <img src="https://img.shields.io/badge/platform-macOS%2014%2B%20%7C%20Windows%2010%2F11-64748B?style=flat-square&labelColor=0F172A" alt="Platform" />',
-        '  <img src="https://img.shields.io/badge/stack-Tauri%202%20%2B%20Rust%20%2B%20React%2019-0A84FF?style=flat-square&labelColor=0F172A" alt="Stack" />',
-        '  <a href="https://github.com/Baicaioo1/WhitePaste/actions"><img src="https://img.shields.io/github/actions/workflow/status/Baicaioo1/WhitePaste/ci.yml?branch=main&style=flat-square&label=CI&labelColor=0F172A" alt="CI Status" /></a>',
-        '  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-64748B?style=flat-square&labelColor=0F172A" alt="MIT License" /></a>',
+        f'  <a href="https://github.com/Baicaioo1/WhitePaste/releases/tag/v{ver}"><img src="https://img.shields.io/badge/release-v{ver}-0A84FF?style=flat-square&labelColor=18181B" alt="Release v{ver}" /></a>',
+        '  <img src="https://img.shields.io/badge/platform-macOS%2014%2B%20%7C%20Windows%2010%2F11-27272A?style=flat-square&labelColor=18181B" alt="Platform" />',
+        '  <a href="https://github.com/Baicaioo1/WhitePaste/actions"><img src="https://img.shields.io/github/actions/workflow/status/Baicaioo1/WhitePaste/ci.yml?branch=main&style=flat-square&label=CI&labelColor=18181B" alt="CI Status" /></a>',
+        '  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272A?style=flat-square&labelColor=18181B" alt="MIT License" /></a>',
         "</p>",
     ])
-    whats_new = f"### 最新更新 · `v{ver}`{date_part}\n\n{notes}"
+    downloads = "\n".join([
+        "| 平台 | 安装包 | 版本与要求 |",
+        "| :--- | :--- | :--- |",
+        f"| **macOS** | [PKG]({base}/WhitePaste-v{ver}-macos.pkg) · [DMG]({base}/WhitePaste-v{ver}-macos.dmg) | macOS 14+ · Apple Silicon |",
+        f"| **Windows** | [Setup]({base}/WhitePaste-v{ver}-win64-setup.exe) · [Portable]({base}/WhitePaste-v{ver}-win64-portable.zip) | Windows 10/11 (x64) |",
+        "",
+        f"<sub>校验清单：[SHA256SUMS.txt]({base}/SHA256SUMS.txt) · 全部版本：[GitHub Releases](https://github.com/Baicaioo1/WhitePaste/releases)</sub>",
+    ])
+    whats_new = "\n".join([
+        "<details>",
+        f"<summary><strong>最新更新 · v{ver}{date_part}</strong></summary>",
+        "",
+        notes,
+        "",
+        "完整记录见 [CHANGELOG.md](CHANGELOG.md)。",
+        "</details>",
+    ])
     out = replace_block(src, "BADGES", badges)
+    out = replace_block(out, "DOWNLOADS", downloads)
     out = replace_block(out, "WHATS_NEW", whats_new)
     return out
 
