@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-bash "$ROOT_DIR/scripts/package_macos.sh" --out-dir "$OUT_DIR" "${EXTRA_ARGS[@]}" ${RAW_TAG:+"$RAW_TAG"}
+bash "$ROOT_DIR/scripts/package_macos.sh" --out-dir "$OUT_DIR" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} ${RAW_TAG:+"$RAW_TAG"}
 
 if [[ "$BUILD_ONLY" == "1" ]]; then
   exit 0
