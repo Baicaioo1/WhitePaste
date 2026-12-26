@@ -188,6 +188,7 @@ impl Database {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn get_meta(&self, key: &str) -> Result<Option<String>, String> {
         self.conn
             .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {

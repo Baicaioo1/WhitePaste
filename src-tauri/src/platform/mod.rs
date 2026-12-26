@@ -1,6 +1,7 @@
 #[cfg(not(target_os = "macos"))]
 use crate::models::PermissionStatus;
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvaluatedPermission {
     pub stale_after_upgrade: bool,
@@ -13,6 +14,7 @@ pub struct EvaluatedPermission {
 /// Key invariant: when `granted == false`, we NEVER overwrite `perm_granted_exe_sha256`,
 /// so repeated permission queries keep reporting `stale_after_upgrade = true` until
 /// the user re-authorizes the new binary (avoiding the lost-state bug on restart).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn evaluate_permission_state(
     granted: bool,
     current_hash: &str,

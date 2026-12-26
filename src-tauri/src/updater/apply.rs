@@ -136,7 +136,7 @@ mod platform_impl {
         let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
         let mut hdr = [0u8; 2];
         f.read_exact(&mut hdr).map_err(|e| e.to_string())?;
-        if hdr != [b'M', b'Z'] {
+        if hdr != *b"MZ" {
             return Err("下载文件不是有效的 Windows 可执行文件".to_string());
         }
         Ok(())
@@ -196,9 +196,8 @@ mod platform_impl {
                     &on_progress,
                 )
                 .await
-                .map_err(|e| {
+                .inspect_err(|_| {
                     let _ = fs::remove_dir_all(&stage_dir);
-                    e
                 })?;
 
                 on_progress(UpdateProgressPayload {
@@ -318,9 +317,8 @@ mod platform_impl {
             &on_progress,
         )
         .await
-        .map_err(|e| {
+        .inspect_err(|_| {
             let _ = fs::remove_dir_all(&stage_dir);
-            e
         })?;
 
         on_progress(UpdateProgressPayload {

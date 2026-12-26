@@ -91,6 +91,7 @@ pub fn restore_frontmost_app(target: &FrontmostApp) {
     }
 }
 
+#[allow(dead_code)]
 pub fn is_accessibility_granted() -> bool {
     true
 }

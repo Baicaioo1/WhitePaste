@@ -1,3 +1,4 @@
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 use crate::models::{
     CachedPkgFile, DeletePkgResult, PkgCleanupState, ReadyPkgInfo, UpdateInfo,
     UpdateProgressPayload,

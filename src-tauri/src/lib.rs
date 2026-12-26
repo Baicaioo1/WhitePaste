@@ -124,7 +124,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     env_logger::init();
 
-    let mut builder = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(state) = app.try_state::<AppState>() {
                 if let Some(front) = platform::capture_frontmost_app() {
@@ -155,9 +155,7 @@ pub fn run() {
         );
 
     #[cfg(target_os = "macos")]
-    {
-        builder = builder.plugin(tauri_plugin_liquid_glass::init());
-    }
+    let builder = builder.plugin(tauri_plugin_liquid_glass::init());
 
     builder
         .setup(|app| {
