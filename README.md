@@ -51,10 +51,9 @@
 <details>
 <summary><strong>最新更新 · v1.0.2（2026-12-27）</strong></summary>
 
-- **失败封闭更新器与跨平台 Clippy CI 修复**：`download_or_prepare_pkg` 强制要求可信 `sha256_url`、HTTP 200 与 manifest 校验一致；修复 Windows 端 `cargo clippy --all-targets -- -D warnings` 全部 21 处跨平台lint。
-- **SQLite 批量查询、事务与导出加固**：`list_clips` 截断预览字段并批量拉取集合关系，开启 `auto_vacuum = INCREMENTAL`；删除/集合绑定/导入全部纳入事务保护，`export_json` 取消上限，`import_json` 自动剔除悬空 blob；新增 `.wppart` 过期清理与 `tmutil` 一次性备份排除。
-- **粘贴可靠性、窗口生命周期与前端性能**：macOS 改用 CoreGraphics 物理 `kVK_ANSI_V` + `Cmd` 掩码，Windows 粘贴前释放 `Shift`/`Alt`；支持 300ms 节流保存悬浮窗位置、`CloseRequested` 隐藏保护与中文输入法组合态 Guard；全组件切换 `useShallow` 选择器、Grid 虚拟化渲染、120 条有界 LRU `blobCache` 与 120ms 搜索防抖。
-- **测试与打包流水线**：补齐前后端极端用例（Vitest 10/10、`cargo test` 27/27），新增 `scripts/package_macos.sh` 统一版本校验与 `release-out/` 产出。
+- **macOS 原生 `.pkg` 缓存更新与双端校验加固**：`.pkg` 仅下载至应用专属缓存目录并校验 `xar!` 文件头与 `SHA256SUMS.txt`（失败封闭），支持系统原生安装器引导及双入口旧包清理提示。
+- **SQLite 事务与性能加固**：列表查询批处理与预览截断、核心写操作事务化、无上限 JSON 导入导出及孤立文件清理；升级 `useShallow`、Grid 虚拟化渲染与有界图片缓存。
+- **跨平台粘贴可靠性与测试保障**：优化 macOS 物理 `Cmd+V` 与 Windows 修饰键释放、中文输入法组合态保护；补齐前后端核心自动化用例与本地打包流水线。
 
 完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 </details>
